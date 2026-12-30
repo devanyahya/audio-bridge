@@ -382,9 +382,10 @@ void Window::refresh() {
         levels_.reset();
         const bool none = SendMessageW(drivers_, LB_GETCOUNT, 0, 0) == 0;
         bars_.showNothing(
-            open   ? L"The driver is open for other programs. Press Open to see its levels."
-            : none ? L"No driver is installed. The maker of a sound card offers its driver for download."
-                   : L"Choose a driver and press Open. The levels of its inputs appear here.");
+            open            ? L"The driver is open for other programs. Press Open to see its levels."
+            : status_.shown ? L"The levels appear here as soon as the driver runs."
+            : none          ? L"No driver is installed. The maker of a sound card offers its driver for download."
+                            : L"Choose a driver and press Open. The levels of its inputs appear here.");
     }
 
     // The button closes what the window holds, unless another driver is chosen in the list.

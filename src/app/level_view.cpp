@@ -257,7 +257,7 @@ void LevelView::drawRow(HDC to, const RECT& area, size_t index) const {
     DrawTextW(to, row.name.c_str(), -1, &name, flags);
 
     RECT number = area;
-    number.left = area.right - px(66);
+    number.left = area.right - px(86);
     number.right -= px(8);
     RECT bar = area;
     bar.left = name.right + px(8);
@@ -269,7 +269,11 @@ void LevelView::drawRow(HDC to, const RECT& area, size_t index) const {
     }
 
     wchar_t text[32] = L"\x2212\x221E";  // minus infinity
-    if (row.peak > -120) std::swprintf(text, std::size(text), L"%.1f", static_cast<double>(row.peak));
+    if (row.peak > -120) {
+        // Rounded here, and 0 added, so that full scale does not read "-0.0".
+        const double rounded = std::round(static_cast<double>(row.peak) * 10) / 10 + 0.0;
+        std::swprintf(text, std::size(text), L"%.1f dBFS", rounded);
+    }
     if (row.peak >= 0) SetTextColor(to, kFull);
     DrawTextW(to, text, -1, &number, flags | DT_RIGHT);
     SetTextColor(to, GetSysColor(COLOR_WINDOWTEXT));
