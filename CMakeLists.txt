@@ -5,9 +5,10 @@ cmake_minimum_required(VERSION 3.20)
 
 # The name of the program, its publisher and the holder of the copyright stand here and
 # nowhere else in the code. APP_NAME is what people read. APP_SHORT_NAME is the name of
-# the exe and of the pipe.
-set(APP_NAME "Audio Bridge")
-set(APP_SHORT_NAME "AudioBridge")
+# the exe and of the pipe. A build with other names (-DAPP_SHORT_NAME=...) can be tried
+# beside a program that runs already: the two know nothing of each other.
+set(APP_NAME "Audio Bridge" CACHE STRING "The name people read, also of the folder of the log")
+set(APP_SHORT_NAME "AudioBridge" CACHE STRING "The name of the exe and of the pipe")
 set(APP_STAGE "Beta")
 set(APP_PUBLISHER "AwanCerah")
 set(APP_COPYRIGHT_HOLDER "CV. Atha Media Prima")
@@ -41,10 +42,12 @@ add_library(settings INTERFACE)
 target_compile_definitions(settings INTERFACE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
     WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+# Only for C++: the resource compiler knows none of these.
 if(MSVC)
-    target_compile_options(settings INTERFACE /W4 /utf-8 /permissive-)
+    target_compile_options(settings INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/permissive->")
+    target_compile_definitions(settings INTERFACE _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_options(settings INTERFACE -Wall -Wextra)
+    target_compile_options(settings INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
     target_link_options(settings INTERFACE -static)
 endif()
 

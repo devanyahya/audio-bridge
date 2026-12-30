@@ -786,6 +786,26 @@ TEST(server_settings_window) {
     REQUIRE(reader.hears("opened"));
 }
 
+TEST(server_settings_window_comes_to_the_front) {
+    // This process has no window and is not the one the user works with, like `serve`.
+    if (!GetForegroundWindow()) {
+        std::printf("    nobody is at this computer: not tried\n");
+        return;
+    }
+    Bench bench;
+    const auto plan = bench.drivers->add("A");
+    plan->panelWindow = true;
+    REQUIRE(bench.start());
+    PipeReader reader;
+    join(reader, bench);
+    REQUIRE(reader.asks(R"({"do":"panel"})", "panel"));
+    const HWND window = plan->panel;
+    REQUIRE(window != nullptr);
+    CHECK(soon([&] { return GetForegroundWindow() == window; }, 3000));
+    REQUIRE(reader.asks(R"({"do":"close"})", "left"));
+    CHECK(soon([&] { return !IsWindow(window); }));
+}
+
 TEST(server_the_choice_stays_until_the_next_listen) {
     Bench bench;
     bench.options.silenceTime = 300;

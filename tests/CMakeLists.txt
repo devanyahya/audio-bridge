@@ -61,10 +61,11 @@ add_dependencies(sample_server sampledriver)
 set_target_properties(sample_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/run>")
 
 # The finished program, started as other programs start it. Takes about two minutes, because
-# it waits for the program to end by itself. Passed over when the program runs already.
+# it waits for the program to end by itself. When the program runs already, each test waits
+# until it has ended; a build with another APP_SHORT_NAME need not wait.
 add_executable(program_tests check.h pipe_reader.cpp pipe_reader.h program.cpp)
 target_link_libraries(program_tests PRIVATE core shell32)
 target_include_directories(program_tests PRIVATE ${PROJECT_BINARY_DIR}/generated)
 add_dependencies(program_tests app)
 add_test(NAME program COMMAND program_tests "$<TARGET_FILE:app>")
-set_tests_properties(program PROPERTIES TIMEOUT 400 SKIP_RETURN_CODE 77)
+set_tests_properties(program PROPERTIES TIMEOUT 1200 SKIP_RETURN_CODE 77)

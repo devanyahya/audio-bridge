@@ -155,6 +155,7 @@ private:
     void giveUp();
     void letGoIfUnneeded();
     void tryLater();
+    int64_t goneAt() const;
     bool needed() const;
     bool anyJoined() const;
 

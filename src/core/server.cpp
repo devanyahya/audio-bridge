@@ -153,7 +153,7 @@ void Server::wait() {
         case State::Closed:
             break;
         case State::Open:
-            next = std::max(session_->lastCall(), openedAt_) + milliseconds(options_.silenceTime);
+            next = goneAt();
             break;
         case State::Opening:
         case State::Waiting:
@@ -298,9 +298,7 @@ void Server::watchDriver() {
                 beginClose("reset");
                 break;
             }
-            const auto buffers = static_cast<int64_t>(8.0 * info_.frames / info_.rate * kSecond);
-            const int64_t silence = std::max(milliseconds(options_.silenceTime), buffers);
-            if (time - std::max(session_->lastCall(), openedAt_) > silence) {
+            if (time >= goneAt()) {
                 beginClose(session_->resetAsked() ? "reset" : "gone");
             } else if (holeCount_ > 0 && time >= nextHoleLog_) {
                 logHoles();
@@ -719,6 +717,13 @@ void Server::tryLater() {
     state_ = State::Waiting;
     until_ = now() + milliseconds(options_.retryTime);
     changed();
+}
+
+// When the open driver counts as gone, unless it calls before. Eight buffers may be missing
+// also when they are so long that this takes more than the usual time.
+int64_t Server::goneAt() const {
+    const auto buffers = static_cast<int64_t>(8.0 * info_.frames / info_.rate * kSecond);
+    return std::max(session_->lastCall(), openedAt_) + std::max(milliseconds(options_.silenceTime), buffers);
 }
 
 void Server::letGoIfUnneeded() {

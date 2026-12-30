@@ -61,6 +61,7 @@ struct Plan {
     ASIOError buffersAnswer = ASE_OK;
     ASIOError startAnswer = ASE_OK;
     ASIOError panelAnswer = ASE_OK;
+    bool panelWindow = false;  // the settings are a real window, open until the driver is closed
 
     std::atomic<Trouble> trouble{Trouble::None};
     HANDLE letGo = nullptr;  // ends what hangs
@@ -68,6 +69,7 @@ struct Plan {
     std::atomic<int> created{0};  // so many times loaded
     std::atomic<int> alive{0};    // and not yet let go
     std::atomic<int> panels{0};
+    std::atomic<HWND> panel{nullptr};
     std::atomic<uint64_t> position{0};
 
     // Of the driver.

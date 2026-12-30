@@ -37,6 +37,7 @@ public:
     ASIOBool init(void* window) override {
         plan_->hangIf(Plan::Trouble::InitHangs);
         plan_->crashIf(Plan::Trouble::InitCrashes);
+        window_ = static_cast<HWND>(window);
         return window && !plan_->refuseInit ? ASIOTrue : ASIOFalse;
     }
     void getDriverName(char* name) override { std::strcpy(name, "Fake"); }
@@ -135,6 +136,7 @@ public:
         return callbacks->asioMessage(kAsioEngineVersion, 0, nullptr, nullptr) >= 2 ? ASE_OK : ASE_InvalidMode;
     }
     ASIOError disposeBuffers() override {
+        if (const HWND panel = plan_->panel.exchange(nullptr)) DestroyWindow(panel);
         const std::lock_guard<std::mutex> guard(plan_->lock);
         plan_->running = nullptr;
         callbacks_ = nullptr;
@@ -144,6 +146,11 @@ public:
 
     ASIOError controlPanel() override {
         ++plan_->panels;
+        if (plan_->panelWindow) {
+            // As a driver does it: owned by the window it was given, and simply shown.
+            plan_->panel = CreateWindowExW(0, L"STATIC", L"Settings of a fake driver", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                           200, 200, 300, 120, window_, nullptr, nullptr, nullptr);
+        }
         plan_->hangIf(Plan::Trouble::PanelStays);
         return plan_->panelAnswer;
     }
@@ -197,6 +204,7 @@ private:
 
     const std::shared_ptr<Plan> plan_;
     std::atomic<ULONG> references_{1};
+    HWND window_ = nullptr;
     ASIOCallbacks* callbacks_ = nullptr;
     bool timeInfo_ = false;
     size_t frames_ = 0;

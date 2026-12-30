@@ -5,13 +5,15 @@
 //
 //     program_tests path\to\the.exe
 //
-// It uses the real name of the pipe, so it is passed over (exit code 77) when the program
-// runs already. No driver is opened.
+// It uses the real name of the pipe. When the program runs already, each test waits until
+// the name is free. Not free for ten minutes: passed over, with exit code 77. The tests open
+// no driver themselves.
 
 #include <windows.h>
 #include <shellapi.h>
 
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -94,6 +96,12 @@ bool soon(const std::function<bool()>& what, DWORD patience) {
         Sleep(20);
     }
     return true;
+}
+
+// Nobody has the pipe. A copy that is just ending has a moment for it.
+bool nameIsFree() {
+    PipeReader already;
+    return !already.connect(kPipe, 0) && already.error() == ERROR_FILE_NOT_FOUND;
 }
 
 std::string outputOf(const std::wstring& words, long long& code) {
@@ -200,15 +208,19 @@ int main() {
     for (wchar_t& c : program) {
         if (c == L'/') c = L'\\';
     }
-    PipeReader already;
-    if (already.connect(kPipe, 0) || already.error() != ERROR_FILE_NOT_FOUND) {
-        std::puts("The program runs already. Passed over.");
-        return 77;
-    }
     int bad = 0;
     for (const check::Test& test : check::tests()) {
         std::printf("%s\n", test.name);
         std::fflush(stdout);
+        if (!nameIsFree()) {
+            std::puts("    the program runs already, waiting for its end");
+            std::fflush(stdout);
+            // Asked rarely: asking is a visit of a reader, which keeps the other one alive.
+            if (!soon([] { Sleep(40'000); return nameIsFree(); }, 600'000)) {
+                std::puts("    passed over");
+                return bad > 0 ? 1 : 77;
+            }
+        }
         const int before = check::failures();
         try {
             test.run();
