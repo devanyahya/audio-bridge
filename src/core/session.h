@@ -117,6 +117,7 @@ private:
     void checkRate();
     void checkLatency();
     std::string words();
+    double readRate();
     void post(SessionReport::What what);
     void doing(const char* what);
 

@@ -52,7 +52,10 @@ struct Plan {
     std::mutex lock;
     std::vector<ASIOSampleType> types;
     ASIOInt32 frames = 256;
-    double rate = 48000;
+    double rate = 48000;            // 0: the driver names none
+    bool zeroIsAnAnswer = false;    // then it says 0 without calling that an error
+    std::vector<double> takes;      // rates the driver lets a program set
+    std::vector<double> wasGiven;   // and those that were set
     ASIOInt32 latency = 300;
     std::string words = "The card does not feel like it.";
     bool timeInfo = true;

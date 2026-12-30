@@ -83,14 +83,21 @@ public:
         *steps = 0;
         return ASE_OK;
     }
-    ASIOError canSampleRate(ASIOSampleRate) override { return ASE_OK; }
+    ASIOError canSampleRate(ASIOSampleRate rate) override {
+        const std::lock_guard<std::mutex> guard(plan_->lock);
+        const auto& takes = plan_->takes;
+        return std::find(takes.begin(), takes.end(), rate) != takes.end() ? ASE_OK : ASE_NoClock;
+    }
     ASIOError getSampleRate(ASIOSampleRate* rate) override {
         const std::lock_guard<std::mutex> guard(plan_->lock);
         *rate = plan_->rate;
-        return plan_->rate > 0 ? ASE_OK : ASE_NoClock;
+        return plan_->rate > 0 || plan_->zeroIsAnAnswer ? ASE_OK : ASE_NoClock;
     }
-    ASIOError setSampleRate(ASIOSampleRate) override {
-        rateWasSet = true;  // nobody may
+    ASIOError setSampleRate(ASIOSampleRate rate) override {
+        if (canSampleRate(rate) != ASE_OK) return ASE_InvalidMode;
+        const std::lock_guard<std::mutex> guard(plan_->lock);
+        plan_->wasGiven.push_back(rate);
+        plan_->rate = rate;
         return ASE_OK;
     }
     ASIOError getClockSources(ASIOClockSource*, ASIOInt32* count) override {
@@ -182,8 +189,6 @@ public:
         plan_->position += frames_;
     }
     ASIOCallbacks* callbacks() const { return callbacks_; }
-
-    static inline std::atomic<bool> rateWasSet{false};
 
 private:
     ~FakeDriver() { --plan_->alive; }

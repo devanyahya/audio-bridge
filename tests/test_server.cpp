@@ -652,8 +652,9 @@ TEST(server_opening_that_fails) {
     plan->setInputs(513, ASIOSTInt16LSB);
     CHECK(fails("failed"));
     plan->setInputs(2, ASIOSTInt16LSB);
-    plan->rate = 0;
-    CHECK(fails("failed"));
+    plan->rate = 0;  // it waits for an external clock and lets nobody set a rate
+    CHECK(fails("failed") && reader.field("text").find("no sample rate") != std::string::npos);
+    CHECK(plan->wasGiven.empty());
     plan->rate = 48000;
     plan->frames = 0;
     CHECK(fails("failed"));
@@ -666,6 +667,48 @@ TEST(server_opening_that_fails) {
     CHECK(plan->created == created);
     REQUIRE(reader.asks(kStatus, "closed"));
     REQUIRE(reader.asks(kOpenA, "opened"));
+}
+
+TEST(server_a_card_that_names_no_rate) {
+    struct Kind {
+        bool zero;
+        std::vector<double> takes;
+        double rate;
+    };
+    const Kind kinds[] = {
+        {false, {44100, 48000, 96000}, 48000}, {true, {44100, 48000}, 48000}, {false, {44100}, 44100},
+        {true, {96000}, 0}};  // the last one knows no usual rate
+    for (const Kind& kind : kinds) {
+        Bench bench;
+        const auto plan = bench.drivers->add("A");
+        plan->rate = 0;
+        plan->zeroIsAnAnswer = kind.zero;
+        plan->takes = kind.takes;
+        REQUIRE(bench.start());
+        PipeReader reader(bench.pipe());
+        REQUIRE(reader.hears("hello"));
+        if (kind.rate == 0) {
+            REQUIRE(reader.asks(kOpenA, "error"));
+            CHECK(reader.field("code") == "failed" && plan->wasGiven.empty());
+            CHECK(reader.field("text").find("no sample rate") != std::string::npos);
+            continue;
+        }
+        REQUIRE(reader.asks(kOpenA, "opened"));
+        CHECK(reader.number("rate") == kind.rate);
+        CHECK(plan->wasGiven == std::vector<double>({kind.rate}));
+        REQUIRE(reader.asks(R"({"do":"listen"})", "listening"));
+        CHECK(plan->tick());
+        REQUIRE(reader.hearsSound());
+    }
+    // One that has a rate keeps it, whatever else it could do.
+    Bench bench;
+    const auto plan = bench.drivers->add("A");
+    plan->rate = 96000;
+    plan->takes = {44100, 48000, 96000};
+    REQUIRE(bench.start());
+    PipeReader reader;
+    join(reader, bench);
+    CHECK(reader.number("rate") == 96000 && plan->wasGiven.empty());
 }
 
 TEST(server_a_driver_that_hangs) {

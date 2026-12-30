@@ -254,6 +254,13 @@ void Session::run() {
     tools_.mailbox->post(std::move(report));
 }
 
+// 0 when the driver names none.
+double Session::readRate() {
+    ASIOSampleRate rate = 0;
+    const bool named = asio_->getSampleRate(&rate) == ASE_OK && std::isfinite(rate) && rate > 0;
+    return named ? rate : 0;
+}
+
 std::string Session::words() {
     // The SDK promises 123 characters. Room for a driver that does not keep to it.
     char text[1024] = {};
@@ -314,10 +321,19 @@ bool Session::openDriver(bool& inUse, std::string& text) {
         return false;
     }
 
-    // The rate is only read. A card without a clock is not given one.
-    ASIOSampleRate rate = 0;
-    error = asio_->getSampleRate(&rate);
-    if (error != ASE_OK || !std::isfinite(rate) || rate <= 0) {
+    // The rate a card has is never changed. Only one that names none at all, as some do until
+    // a program has chosen for them, is offered a usual one. A card that waits for an external
+    // clock refuses it.
+    ASIOSampleRate rate = readRate();
+    for (const ASIOSampleRate usual : {48000.0, 44100.0}) {
+        if (rate > 0) break;
+        if (asio_->canSampleRate(usual) != ASE_OK || asio_->setSampleRate(usual) != ASE_OK) continue;
+        rate = readRate();
+        if (rate > 0 && tools_.log) {
+            tools_.log->add("The card named no rate. It was asked for " + std::to_string(std::lround(usual)) + " Hz.");
+        }
+    }
+    if (!(rate > 0)) {
         text = "The card has no sample rate at the moment. Mostly it waits for an external clock.";
         return false;
     }
@@ -449,9 +465,8 @@ void Session::showPanel() {
 }
 
 void Session::checkRate() {
-    ASIOSampleRate rate = 0;
-    if (asio_->getSampleRate(&rate) != ASE_OK || !std::isfinite(rate) || rate <= 0) return;
-    if (otherRate(rate, rate_)) post(SessionReport::What::Rate);
+    const double rate = readRate();
+    if (rate > 0 && otherRate(rate, rate_)) post(SessionReport::What::Rate);
 }
 
 void Session::checkLatency() {
