@@ -29,7 +29,7 @@ On the command line:
 
 runs without a window and without a notification icon, for programs that start it themselves. It opens the pipe and serves them as [FORMAT.md](FORMAT.md) says. It ends by itself 30 seconds after the last reader has left, also when none came in the first 30 seconds. It does not matter from which folder it is started, or with which rights.
 
-There is one Audio Bridge for each user. When it runs already, `serve` ends at once with exit code 0, and a start by hand shows the window of the one that runs. While that window is open, or the tick "Start with Windows" is set, it does not end by itself.
+Audio Bridge runs only once. When two users are logged on to the same computer, only the first of them can run it. When it runs already for the same user, `serve` ends at once with exit code 0, and a start by hand shows the window of the one that runs. While that window is open, or the tick "Start with Windows" is set, it does not end by itself.
 
 The exit code is 0 only when it ended as it should: nobody read any more, it ran already, or its user quit it. Everything else has another code, above all when a driver took it down or never came back. Whoever started it can decide by that whether to try again.
 
