@@ -1,0 +1,18 @@
+// Made by CMake from src/app/about.h.in. The words come from CMakeLists.txt.
+// Read by the C++ compiler and by the resource compiler, so there are only #defines.
+
+#define APP_NAME "@APP_NAME@"
+#define APP_NAME_W L"@APP_NAME@"
+#define APP_SHORT_NAME "@APP_SHORT_NAME@"
+#define APP_SHORT_NAME_W L"@APP_SHORT_NAME@"
+#define APP_VERSION "@PROJECT_VERSION@"
+#define APP_VERSION_W L"@PROJECT_VERSION@"
+#define APP_STAGE "@APP_STAGE@"
+#define APP_STAGE_W L"@APP_STAGE@"
+#define APP_PUBLISHER "@APP_PUBLISHER@"
+#define APP_PUBLISHER_W L"@APP_PUBLISHER@"
+#define APP_COPYRIGHT_W L"Copyright \x00A9 @APP_COPYRIGHT_YEAR@ @APP_COPYRIGHT_HOLDER@"
+
+// The first word about ASIO that people see, so it has its sign.
+#define APP_PURPOSE_W L"Opens your sound card through its ASIO\x00AE driver."
+#define APP_TRADEMARK_W L"ASIO is a registered trademark of Steinberg Media Technologies GmbH."
