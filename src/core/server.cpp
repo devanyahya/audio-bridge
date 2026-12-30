@@ -13,6 +13,7 @@
 #include "core/clock.h"
 #include "core/convert.h"
 #include "core/json.h"
+#include "core/priority.h"
 #include "core/security.h"
 
 namespace core {
@@ -51,17 +52,6 @@ std::string sampleTypes(const std::vector<Channel>& channels) {
 }
 
 int64_t milliseconds(uint32_t count) { return static_cast<int64_t>(count) * kMillisecond; }
-
-// Windows gives threads that carry sound their turn before others.
-void raiseThread() {
-    const HMODULE library = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!library) return;
-    using Function = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
-    const auto set = reinterpret_cast<Function>(
-        reinterpret_cast<void*>(GetProcAddress(library, "AvSetMmThreadCharacteristicsW")));
-    DWORD task = 0;
-    if (set) set(L"Audio", &task);
-}
 
 }  // namespace
 
@@ -124,7 +114,10 @@ void Server::run() {
     // While this thread keeps COM, the end of a driver's thread does not unload the driver's
     // DLL. Some have threads of their own that would then run on in memory that is gone.
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    raiseThread();
+    // This thread takes the sound from the driver's ring, fills the queues of the readers and
+    // writes the pipes. There is no other between the driver's callback and the readers.
+    const SoundPriority priority;
+    log(priority.words());
     aloneSince_ = now();
     drivers();
     while (!quit_.load()) {

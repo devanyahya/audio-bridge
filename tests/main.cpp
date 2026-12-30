@@ -3,6 +3,8 @@
 
 // core_tests            runs all tests
 // core_tests word       runs those with this word in their name
+//
+// A test whose name begins with long_ runs only when the word is in its name.
 
 #include <windows.h>
 #include <shellapi.h>
@@ -30,6 +32,7 @@ int main(int count, char** words) {
     int bad = 0;
     for (const check::Test& test : check::tests()) {
         if (!std::strstr(test.name, wanted)) continue;
+        if (*wanted == '\0' && std::strncmp(test.name, "long_", 5) == 0) continue;
         std::printf("%s\n", test.name);
         std::fflush(stdout);
         const int before = check::failures();

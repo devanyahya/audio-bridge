@@ -37,6 +37,7 @@ add_executable(core_tests
     test_drivers.cpp
     test_holes.cpp
     test_json.cpp
+    test_load.cpp
     test_log.cpp
     test_message.cpp
     test_outbox.cpp
@@ -52,6 +53,10 @@ set_target_properties(core_tests sampledriver PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/run>")
 add_test(NAME core COMMAND core_tests)
 set_tests_properties(core PROPERTIES TIMEOUT 300)
+
+# A minute with every processor busy. Leave it out with ctest -E load.
+add_test(NAME load COMMAND core_tests long_sound)
+set_tests_properties(load PROPERTIES TIMEOUT 200 RUN_SERIAL TRUE)
 
 # For trying a reader by hand: sample_server NAME, and then example_reader NAME "ASIO Sample".
 add_executable(sample_server dll_driver.cpp dll_driver.h sample_server.cpp)
