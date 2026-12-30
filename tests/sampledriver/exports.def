@@ -1,0 +1,5 @@
+; Copyright (C) 2026 the copyright holder named in README.md
+; SPDX-License-Identifier: GPL-3.0-only
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
