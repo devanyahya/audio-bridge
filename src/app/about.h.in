@@ -1,3 +1,6 @@
+// Copyright (C) 2026 the copyright holder named in README.md
+// SPDX-License-Identifier: GPL-3.0-only
+
 // Made by CMake from src/app/about.h.in. The words come from CMakeLists.txt.
 // Read by the C++ compiler and by the resource compiler, so there are only #defines.
 
