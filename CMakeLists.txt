@@ -75,6 +75,8 @@ add_library(core STATIC
     src/core/outbox.h
     src/core/pipe_end.cpp
     src/core/pipe_end.h
+    src/core/priority.cpp
+    src/core/priority.h
     src/core/ring.h
     src/core/security.cpp
     src/core/security.h
@@ -129,7 +131,8 @@ add_custom_target(zip
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_CURRENT_BINARY_DIR}/zip" "${APP_ZIP}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${APP_ZIP_FOLDER}"
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:app>" "${PROJECT_SOURCE_DIR}/README.md"
-            "${PROJECT_SOURCE_DIR}/LICENSE" "${APP_ZIP_FOLDER}"
+            "${PROJECT_SOURCE_DIR}/FORMAT.md" "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICES.txt"
+            "${APP_ZIP_FOLDER}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PROJECT_SOURCE_DIR}/trademark" "${APP_ZIP_FOLDER}/trademark"
     COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_BINARY_DIR}/zip"
             ${CMAKE_COMMAND} -E tar cf "${APP_ZIP}" --format=zip "${APP_SHORT_NAME}"

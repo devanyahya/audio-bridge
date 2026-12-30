@@ -1,6 +1,6 @@
 # The format, version 1
 
-Audio Bridge opens a sound card through its ASIO driver and hands its inputs to other programs on the same computer. This page is all a program needs to read them.
+Audio Bridge opens a sound card through its ASIO® driver and hands its inputs to other programs on the same computer. This page is all a program needs to read them.
 
 This page and the examples are given to everybody under [CC0 1.0](examples/LICENSE-CC0): use them in any program, open or closed, without asking and without naming anybody. Audio Bridge itself is under the GNU General Public License, version 3.
 
@@ -85,3 +85,5 @@ The first reader that opens a driver decides. Others may join it, and get `other
 2. Send `{"do":"list"}`, choose a driver.
 3. Send `{"do":"open","driver":"…"}`, read `opened`.
 4. Send `{"do":"listen","channels":[0,1]}`, then read `SND1` until you have enough.
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.

@@ -15,7 +15,7 @@ Free software under the GNU General Public License, version 3. Windows 10 (versi
 - Lists the drivers installed. A driver is loaded only when you pick it.
 - Shows the level of every input channel, the rate, the buffer and the latency.
 - Opens the driver's own settings window.
-- Starts with Windows when you want it: asked by the installer, and a tick in its window.
+- Starts with Windows when you want it: a tick in its window.
 
 On the command line:
 
@@ -61,12 +61,12 @@ A driver runs inside Audio Bridge. When a driver crashes, Audio Bridge does not 
 
 ## Building
 
-Visual Studio 2022 or MinGW-w64, and CMake 3.20 or later:
+It is built with MinGW-w64: GCC 16.2.0 for UCRT64 from MSYS2, with CMake 4.5.1 and Ninja 1.13.2.
 
-    cmake -B build
-    cmake --build build --config Release
+    cmake -B build -G Ninja
+    cmake --build build
 
-The target `zip` packs the program with this page, the licence and `trademark/`.
+`cmake --build build --target zip` packs the program with its pages and licences. `ctest` in the folder `build` runs the tests.
 
 The files of the ASIO SDK that are needed are in `asio/`, with their licence.
 
@@ -74,6 +74,6 @@ The files of the ASIO SDK that are needed are in `asio/`, with their licence.
 
 Copyright © 2026 CV. Atha Media Prima. Audio Bridge is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3. It comes without any warranty. FORMAT.md and `examples/` are under [CC0 1.0](examples/LICENSE-CC0) instead. The full text is in [LICENSE](LICENSE).
 
-It uses the ASIO SDK of Steinberg under the same licence (GPL version 3).
+It uses the ASIO SDK of Steinberg under the same licence (GPL version 3). The exe also has parts of the MinGW-w64 and GCC runtime libraries in it; their notices are in [NOTICES.txt](NOTICES.txt).
 
 ASIO is a registered trademark of Steinberg Media Technologies GmbH. The ASIO Compatible logo in `trademark/` is Steinberg's own artwork. It is not under the GNU General Public License.
