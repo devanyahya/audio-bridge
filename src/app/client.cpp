@@ -36,8 +36,16 @@ bool Client::connect(const std::wstring& pipe) {
                            DUPLICATE_SAME_ACCESS) != 0;
 }
 
-bool Client::send(std::string_view json) {
-    const std::vector<uint8_t> message = core::textMessage(json);
+bool Client::send(std::string_view json) { return write(core::textMessage(json)); }
+
+bool Client::play(const core::PlayHead& head, const float* samples) {
+    std::vector<uint8_t> message = core::playMessage(head);
+    std::memcpy(message.data() + core::kHeadBytes + core::kPlayHeadBytes, samples,
+                size_t{head.frames} * head.channels * sizeof(float));
+    return write(message);
+}
+
+bool Client::write(const std::vector<uint8_t>& message) {
     DWORD count = 0;
     return WriteFile(pipe_, message.data(), static_cast<DWORD>(message.size()), &count, nullptr) &&
            count == message.size();
@@ -61,6 +69,7 @@ Client::Got Client::next() {
         const auto length = readAs<uint32_t>(head + 4);
         const bool isText = std::memcmp(head, "TEXT", 4) == 0;
         const bool isSound = std::memcmp(head, "SND1", 4) == 0;
+        const bool isPosition = std::memcmp(head, "POS1", 4) == 0;
         if (length > (isText ? core::kMostText : core::kMostSound)) return Got::Ended;
         body_.resize(length);
         if (!read(body_.data(), length)) return Got::Ended;
@@ -68,6 +77,15 @@ Client::Got Client::next() {
             json_.assign(reinterpret_cast<const char*>(body_.data()), body_.size());
             if (!core::json::parse(json_, text_)) return Got::Ended;
             return Got::Text;
+        }
+        if (isPosition) {
+            if (length < core::kPositionBytes) return Got::Ended;
+            const uint8_t* p = body_.data();
+            position_.stream = readAs<uint32_t>(p);
+            position_.buffer = readAs<uint32_t>(p + 4);
+            position_.next = readAs<uint64_t>(p + 8);
+            position_.time = readAs<int64_t>(p + 16);
+            return Got::Position;
         }
         if (isSound) {
             if (length < core::kSoundHeadBytes) return Got::Ended;
@@ -106,6 +124,11 @@ uint64_t Client::number(std::string_view name) const {
     uint64_t result = 0;
     if (value) value->whole(1ull << 53, result);
     return result;
+}
+
+bool Client::isTrue(std::string_view name) const {
+    const core::json::Value* value = text_.find(name);
+    return value && value->is(core::json::Value::Type::Boolean) && value->boolean;
 }
 
 }  // namespace app

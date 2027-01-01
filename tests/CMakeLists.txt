@@ -70,9 +70,15 @@ set_target_properties(sample_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${C
 # The finished program, started as other programs start it. Takes about two minutes, because
 # it waits for the program to end by itself. When the program runs already, each test waits
 # until it has ended; a build with another APP_SHORT_NAME need not wait.
-add_executable(program_tests check.h pipe_reader.cpp pipe_reader.h program.cpp)
+add_executable(program_tests
+    bench.h check.h fake_driver.cpp fake_driver.h pipe_reader.cpp pipe_reader.h program.cpp)
 target_link_libraries(program_tests PRIVATE core shell32)
 target_include_directories(program_tests PRIVATE ${PROJECT_BINARY_DIR}/generated)
 add_dependencies(program_tests app)
-add_test(NAME program COMMAND program_tests "$<TARGET_FILE:app>")
+if(APP_EXAMPLES)
+    add_dependencies(program_tests example_player)
+    add_test(NAME program COMMAND program_tests "$<TARGET_FILE:app>" "$<TARGET_FILE:example_player>")
+else()
+    add_test(NAME program COMMAND program_tests "$<TARGET_FILE:app>")
+endif()
 set_tests_properties(program PROPERTIES TIMEOUT 1200 SKIP_RETURN_CODE 77)

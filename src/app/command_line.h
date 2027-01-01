@@ -1,7 +1,7 @@
 // Copyright (C) 2026 the copyright holder named in README.md
 // SPDX-License-Identifier: GPL-3.0-only
 
-// list, levels and save.
+// list, levels, save and play.
 
 #pragma once
 

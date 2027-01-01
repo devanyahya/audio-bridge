@@ -258,7 +258,7 @@ void Window::layOut() {
     place(startTick_, edge, tickTop, left, line);
 
     const int right = edge + left + px(16);
-    const int statusHeight = 4 * line;
+    const int statusHeight = 5 * line;
     place(statusLine_, right, top, width - right - edge, statusHeight);
     place(bars_.window(), right, top + statusHeight + px(4), width - right - edge,
           bottom - px(8) - top - statusHeight - px(4));
@@ -443,6 +443,9 @@ std::wstring Window::statusText() const {
             default: text = L"No driver is open."; break;
         }
     }
+    if (status_.driver == Driver::Open && status_.info.playable) {
+        text += L"\r\nThe outputs are open. Programs that play: " + std::to_wstring(status_.playing);
+    }
     text += L"\r\nPrograms connected: " + std::to_wstring(status_.readers);
     if (status_.readers > 0) text += L", using the driver: " + std::to_wstring(status_.using_);
     return text;
@@ -522,7 +525,7 @@ void Window::quitByHand() {
         const std::wstring question =
             (users == 1 ? std::wstring(L"A program is using the sound card.")
                         : std::to_wstring(users) + L" programs are using the sound card.") +
-            L" It gets no more sound when " APP_NAME_W L" ends.\r\n\r\nQuit?";
+            L" The sound stops when " APP_NAME_W L" ends.\r\n\r\nQuit?";
         const int answer = MessageBoxW(IsWindowVisible(window_) ? window_.load() : nullptr, question.c_str(), APP_NAME_W,
                                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
         if (answer != IDYES) return;
