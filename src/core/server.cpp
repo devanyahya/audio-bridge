@@ -832,6 +832,7 @@ void Server::beginClose(const char* why) {
 // The driver is let go, or was given up.
 void Server::sessionGone() {
     if (session_) log(inQuotes(session_->driver()) + " is closed.");
+    for (std::unique_ptr<Reader>& reader : readers_) reader->voice = nullptr;
     session_.reset();
     state_ = State::Closed;
     changed();

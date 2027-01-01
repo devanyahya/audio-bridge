@@ -1124,6 +1124,30 @@ TEST(play_a_player_that_does_not_read) {
     CHECK(count <= 3);
 }
 
+TEST(play_the_program_ends_while_a_player_reads_nothing) {
+    Bench bench;
+    const auto plan = bench.drivers->add("A");
+    REQUIRE(bench.start());
+    PipeReader player;
+    PipeReader other;
+    startToPlay(player, bench);
+    startToPlay(other, bench);
+    CHECK(plan->tick(50));
+    Sleep(50);
+    // One goes with unread positions, and its end of the pipe serves the next one.
+    other.leave();
+    PipeReader next;
+    startToPlay(next, bench);
+    CHECK(next.position.next == 50 * 256 && plan->tick() && next.hearsPosition());
+    CHECK(plan->tick(5));
+    const ULONGLONG before = GetTickCount64();
+    bench.server->stop();
+    CHECK(GetTickCount64() - before < 1500);
+    REQUIRE(player.hears("closed"));  // what was written can still be read
+    CHECK(player.field("why") == "quit" && player.ended());
+    CHECK(plan->alive == 0);
+}
+
 TEST(play_a_driver_that_calls_twice_at_once_or_after_its_end) {
     Bench bench;
     const auto plan = bench.drivers->add("A");
