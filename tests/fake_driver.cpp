@@ -6,9 +6,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
+#include "core/clock.h"
 #include "core/convert.h"
+#include "core/priority.h"
+
+namespace {
+constexpr uint8_t kNoise = 0x5A;
+constexpr size_t kGuard = 32;  // bytes behind each output buffer that nobody may touch
+}  // namespace
 
 float fakeSample(size_t channel, uint64_t number) {
     // Up to 63 channels stay below full scale.
@@ -52,9 +60,27 @@ public:
         plan_->hangIf(Plan::Trouble::StartHangs);
         plan_->crashIf(Plan::Trouble::StartCrashes);
         if (plan_->startAnswer != ASE_OK) return plan_->startAnswer;
+        if (!outTypes_.empty()) {
+            plan_->hangIf(Plan::Trouble::OutputsHang);
+            if (plan_->startWithOutputsAnswer != ASE_OK) {
+                failedWithOutputs_ = true;
+                return plan_->startWithOutputsAnswer;
+            }
+        }
+        if (plan_->brokenByOutputs && failedWithOutputs_) return ASE_HWMalfunction;
         const std::lock_guard<std::mutex> guard(plan_->lock);
         plan_->position = 0;
         half_ = 0;
+        // The second half sounds first, before anybody is called.
+        for (size_t i = 0; i < outMemory_.size(); ++i) {
+            const size_t bytes = core::sampleBytes(outTypes_[i / 2]) * frames_;
+            if (std::any_of(outMemory_[i].begin(), outMemory_[i].begin() + static_cast<std::ptrdiff_t>(bytes),
+                            [](uint8_t b) { return b != 0; })) {
+                ++plan_->noise;
+            }
+        }
+        ++plan_->starts;
+        plan_->outputsOpen = !outTypes_.empty();
         plan_->running = this;
         return ASE_OK;
     }
@@ -68,13 +94,13 @@ public:
     ASIOError getChannels(ASIOInt32* inputs, ASIOInt32* outputs) override {
         const std::lock_guard<std::mutex> guard(plan_->lock);
         *inputs = static_cast<ASIOInt32>(plan_->types.size());
-        *outputs = 2;
+        *outputs = static_cast<ASIOInt32>(plan_->outTypes.size());
         return ASE_OK;
     }
     ASIOError getLatencies(ASIOInt32* input, ASIOInt32* output) override {
         const std::lock_guard<std::mutex> guard(plan_->lock);
         *input = plan_->latency;
-        *output = plan_->latency;
+        *output = plan_->outLatency;
         return ASE_OK;
     }
     ASIOError getBufferSize(ASIOInt32* least, ASIOInt32* most, ASIOInt32* preferred, ASIOInt32* steps) override {
@@ -116,11 +142,12 @@ public:
     ASIOError getChannelInfo(ASIOChannelInfo* info) override {
         const std::lock_guard<std::mutex> guard(plan_->lock);
         const auto channel = static_cast<size_t>(info->channel);
-        if (!info->isInput || channel >= plan_->types.size()) return ASE_InvalidParameter;
+        const std::vector<ASIOSampleType>& types = info->isInput ? plan_->types : plan_->outTypes;
+        if (channel >= types.size()) return ASE_InvalidParameter;
         info->isActive = ASIOTrue;
         info->channelGroup = 0;
-        info->type = plan_->types[channel];
-        const std::string name = "Fake " + std::to_string(channel + 1);
+        info->type = types[channel];
+        const std::string name = (info->isInput ? "Fake " : "Fake out ") + std::to_string(channel + 1);
         std::memcpy(info->name, name.c_str(), name.size() + 1);
         return ASE_OK;
     }
@@ -129,14 +156,34 @@ public:
                             ASIOCallbacks* callbacks) override {
         if (plan_->buffersAnswer != ASE_OK) return plan_->buffersAnswer;
         const std::lock_guard<std::mutex> guard(plan_->lock);
-        if (static_cast<size_t>(count) != plan_->types.size() || frames != plan_->frames) return ASE_InvalidMode;
+        const size_t inputs = plan_->types.size();
+        const auto all = static_cast<size_t>(count);
+        // All inputs, and all outputs or none. Nothing at all is no order.
+        if (!memory_.empty() || !outMemory_.empty() || all == 0 || frames != plan_->frames) return ASE_InvalidMode;
+        if (all != inputs && all != inputs + plan_->outTypes.size()) return ASE_InvalidMode;
+        if (all > inputs) {
+            ++plan_->triesWithOutputs;
+            if (plan_->buffersWithOutputsAnswer != ASE_OK) {
+                failedWithOutputs_ = true;
+                return plan_->buffersWithOutputsAnswer;
+            }
+        } else if (plan_->brokenByOutputs && failedWithOutputs_) {
+            return ASE_HWMalfunction;
+        }
         frames_ = static_cast<size_t>(frames);
         types_ = plan_->types;
+        outTypes_ = all > inputs ? plan_->outTypes : std::vector<ASIOSampleType>();
         memory_.assign(types_.size() * 2, std::vector<uint8_t>(frames_ * 8));
-        for (size_t i = 0; i < types_.size(); ++i) {
-            if (!infos[i].isInput) return ASE_InvalidParameter;
-            infos[i].buffers[0] = memory_[i * 2].data();
-            infos[i].buffers[1] = memory_[i * 2 + 1].data();
+        outMemory_.assign(outTypes_.size() * 2, std::vector<uint8_t>(frames_ * 8 + kGuard, kNoise));
+        for (size_t i = 0; i < all; ++i) {
+            const bool input = i < inputs;
+            const size_t number = input ? i : i - inputs;
+            if ((infos[i].isInput != ASIOFalse) != input || infos[i].channelNum != static_cast<ASIOInt32>(number)) {
+                return ASE_InvalidParameter;
+            }
+            std::vector<std::vector<uint8_t>>& memory = input ? memory_ : outMemory_;
+            infos[i].buffers[0] = memory[number * 2].data();
+            infos[i].buffers[1] = memory[number * 2 + 1].data();
         }
         callbacks_ = callbacks;
         timeInfo_ = plan_->timeInfo && callbacks->asioMessage(kAsioSupportsTimeInfo, 0, nullptr, nullptr) == 1;
@@ -146,8 +193,11 @@ public:
         if (const HWND panel = plan_->panel.exchange(nullptr)) DestroyWindow(panel);
         const std::lock_guard<std::mutex> guard(plan_->lock);
         plan_->running = nullptr;
+        plan_->outputsOpen = false;
         callbacks_ = nullptr;
         memory_.clear();
+        outMemory_.clear();
+        outTypes_.clear();
         return ASE_OK;
     }
 
@@ -162,7 +212,13 @@ public:
         return plan_->panelAnswer;
     }
     ASIOError future(ASIOInt32, void*) override { return ASE_NotPresent; }
-    ASIOError outputReady() override { return ASE_NotPresent; }
+    ASIOError outputReady() override {
+        if (!plan_->wantsReady) return ASE_NotPresent;
+        ++plan_->readies;
+        // It takes the half at once. What is written after this is not heard.
+        if (inCall_ && !taken_) take();
+        return ASE_OK;
+    }
 
     // One buffer, on the thread of the test and under the lock of the plan.
     void turn() {
@@ -171,6 +227,11 @@ public:
             uint8_t* to = memory_[c * 2 + half_].data();
             for (size_t i = 0; i < frames_; ++i) write(types_[c], fakeSample(c, position + i), to, i);
         }
+        for (size_t c = 0; c < outTypes_.size(); ++c) {
+            std::fill(outMemory_[c * 2 + half_].begin(), outMemory_[c * 2 + half_].end(), kNoise);
+        }
+        inCall_ = true;
+        taken_ = false;
         if (timeInfo_) {
             ASIOTime time{};
             time.timeInfo.speed = 1;
@@ -185,8 +246,25 @@ public:
         } else {
             callbacks_->bufferSwitch(static_cast<ASIOInt32>(half_), ASIOFalse);
         }
+        if (!taken_) take();
+        inCall_ = false;
         half_ ^= 1;
         plan_->position += frames_;
+    }
+    // The card takes the half that was filled.
+    void take() {
+        taken_ = true;
+        if (outTypes_.empty()) return;
+        Plan::Heard heard;
+        heard.start = plan_->starts;
+        heard.first = plan_->position;
+        for (size_t c = 0; c < outTypes_.size(); ++c) {
+            const std::vector<uint8_t>& memory = outMemory_[c * 2 + half_];
+            const auto end = memory.begin() + static_cast<std::ptrdiff_t>(core::sampleBytes(outTypes_[c]) * frames_);
+            if (std::any_of(end, memory.end(), [](uint8_t b) { return b != kNoise; })) ++plan_->overrun;
+            if (plan_->records) heard.bytes.emplace_back(memory.begin(), end);
+        }
+        if (plan_->records) plan_->heard.push_back(std::move(heard));
     }
     ASIOCallbacks* callbacks() const { return callbacks_; }
 
@@ -215,16 +293,89 @@ private:
     size_t frames_ = 0;
     size_t half_ = 0;
     std::vector<ASIOSampleType> types_;
+    std::vector<ASIOSampleType> outTypes_;
     std::vector<std::vector<uint8_t>> memory_;
+    std::vector<std::vector<uint8_t>> outMemory_;
+    bool failedWithOutputs_ = false;
+    bool inCall_ = false;
+    bool taken_ = false;
 };
 
-Plan::Plan() : letGo(CreateEventW(nullptr, TRUE, FALSE, nullptr)) { setInputs(2, ASIOSTFloat32LSB); }
+Plan::Plan() : letGo(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+    setInputs(2, ASIOSTFloat32LSB);
+    setOutputs(2, ASIOSTFloat32LSB);
+}
 
 Plan::~Plan() { CloseHandle(letGo); }
 
 void Plan::setInputs(size_t count, ASIOSampleType type) {
     const std::lock_guard<std::mutex> guard(lock);
     types.assign(count, type);
+}
+
+void Plan::setOutputs(size_t count, ASIOSampleType type) {
+    const std::lock_guard<std::mutex> guard(lock);
+    outTypes.assign(count, type);
+}
+
+std::vector<float> Plan::heardFrom(size_t channel, int start) {
+    const std::lock_guard<std::mutex> guard(lock);
+    std::vector<float> all;
+    for (const Heard& one : heard) {
+        if (one.start != start || channel >= one.bytes.size()) continue;
+        const size_t count = one.bytes[channel].size() / core::sampleBytes(outTypes[channel]);
+        all.resize(all.size() + count);
+        core::toFloat(outTypes[channel], one.bytes[channel].data(), all.data() + all.size() - count, count);
+    }
+    return all;
+}
+
+float Plan::heardAt(size_t channel, uint64_t number, int start) {
+    const std::lock_guard<std::mutex> guard(lock);
+    for (const Heard& one : heard) {
+        if (one.start != start || channel >= one.bytes.size() || number < one.first) continue;
+        const size_t bytes = core::sampleBytes(outTypes[channel]);
+        const uint64_t at = number - one.first;
+        if (at >= one.bytes[channel].size() / bytes) continue;
+        float value = 0;
+        core::toFloat(outTypes[channel], one.bytes[channel].data() + at * bytes, &value, 1);
+        return value;
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+CardClock::CardClock(std::shared_ptr<Plan> plan, double speed) {
+    thread_ = std::thread([this, plan, speed] {
+        const core::SoundPriority priority;
+        const HANDLE timer =
+            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        const double each = plan->frames / (plan->rate * speed) * core::kSecond;
+        const int64_t start = core::now();
+        uint64_t due = 0;
+        while (!end_) {
+            const int64_t left = start + static_cast<int64_t>(static_cast<double>(due + 1) * each) - core::now();
+            if (left > 0) {
+                LARGE_INTEGER time;
+                time.QuadPart = -left;
+                SetWaitableTimer(timer, &time, 0, nullptr, nullptr, FALSE);
+                WaitForSingleObject(timer, 100);
+                continue;
+            }
+            latest = std::max<int64_t>(latest, -left);
+            const int64_t before = core::now();
+            if (plan->tick()) {
+                ++calls;
+                longest = std::max<int64_t>(longest, core::now() - before);
+            }
+            ++due;
+        }
+        CloseHandle(timer);
+    });
+}
+
+void CardClock::stop() {
+    end_ = true;
+    if (thread_.joinable()) thread_.join();
 }
 
 bool Plan::tick(int count) {

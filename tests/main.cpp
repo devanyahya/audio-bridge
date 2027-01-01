@@ -19,6 +19,8 @@
 
 // In test_crash.cpp: a copy of this program that is to be taken down by a driver.
 int childMain(const std::vector<std::wstring>& words);
+// In test_play.cpp: one that plays until it is killed.
+int playerMain(const std::wstring& pipe);
 
 int main(int count, char** words) {
     if (count > 1 && std::strcmp(words[1], "--child") == 0) {
@@ -26,6 +28,10 @@ int main(int count, char** words) {
         wchar_t** wideWords = CommandLineToArgvW(GetCommandLineW(), &wideCount);
         std::vector<std::wstring> all(wideWords + 2, wideWords + wideCount);
         TerminateProcess(GetCurrentProcess(), static_cast<UINT>(childMain(all)));
+    }
+    if (count > 2 && std::strcmp(words[1], "--player") == 0) {
+        const std::string pipe = words[2];
+        return playerMain(std::wstring(pipe.begin(), pipe.end()));
     }
     const char* wanted = count > 1 ? words[1] : "";
     int run = 0;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <new>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -95,10 +96,15 @@ int takePlace() noexcept {
     return -1;
 }
 
+// Until every call that is in the session has left it.
+void waitForCalls(int place) noexcept {
+    while (places[place].inside.load() != 0) Sleep(1);
+}
+
 // After this no callback reaches the session any more.
 void leavePlace(int place) noexcept {
     places[place].session.store(nullptr);
-    while (places[place].inside.load() != 0) Sleep(1);
+    waitForCalls(place);
 }
 
 HWND makeHiddenWindow() {
@@ -160,10 +166,10 @@ std::vector<SessionReport> Mailbox::take() {
     return std::exchange(reports_, {});
 }
 
-std::shared_ptr<Session> Session::start(uint64_t id, std::string driver, SessionTools tools) {
+std::shared_ptr<Session> Session::start(uint64_t id, std::string driver, bool outputs, SessionTools tools) {
     const int place = takePlace();
     if (place < 0) return nullptr;
-    std::shared_ptr<Session> session(new Session(id, std::move(driver), std::move(tools), place));
+    std::shared_ptr<Session> session(new Session(id, std::move(driver), outputs, std::move(tools), place));
     try {
         if (!session->command_) throw std::system_error(std::make_error_code(std::errc::not_enough_memory));
         // The thread holds the session, so nobody has to wait for it.
@@ -175,9 +181,10 @@ std::shared_ptr<Session> Session::start(uint64_t id, std::string driver, Session
     return session;
 }
 
-Session::Session(uint64_t id, std::string driver, SessionTools tools, int place)
+Session::Session(uint64_t id, std::string driver, bool outputs, SessionTools tools, int place)
     : id_(id),
       driver_(std::move(driver)),
+      outputsFirst_(outputs),
       tools_(std::move(tools)),
       place_(place),
       command_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
@@ -196,10 +203,25 @@ void Session::askPanel() noexcept {
     SetEvent(command_);
 }
 
+void Session::askOutputs() noexcept {
+    outputsAsked_.store(true);
+    SetEvent(command_);
+}
+
 void Session::post(SessionReport::What what) {
     SessionReport report;
     report.session = id_;
     report.what = what;
+    tools_.mailbox->post(std::move(report));
+}
+
+void Session::postOpened() {
+    SessionReport report;
+    report.session = id_;
+    report.what = SessionReport::What::Opened;
+    report.info = info_;
+    report.text = whyNoOutputs_;
+    report.started = startedAt_;
     tools_.mailbox->post(std::move(report));
 }
 
@@ -213,32 +235,30 @@ void Session::run() {
     // Windows does what it does for older programs; the program's own window is not concerned.
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
 
-    bool opened = false;
-    bool inUse = false;
-    std::string text;
+    bool good = false;
+    Failure failure;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(com)) {
-        text = "COM did not start. " + windowsError(static_cast<uint32_t>(com));
+        failure.text = "COM did not start. " + windowsError(static_cast<uint32_t>(com));
     } else {
         window_ = makeHiddenWindow();
         doing("was being opened");
         if (tools_.log) tools_.log->flush(1000);  // the line about this opening is safe before the driver runs
         try {
-            opened = openDriver(inUse, text);
+            good = loadDriver(failure) && startEitherWay(outputsFirst_, failure);
+            if (good) {
+                postOpened();
+                doing("was open");
+                good = serveDriver(failure);
+            }
         } catch (const std::exception&) {
-            text = "There is not enough memory.";
+            good = false;
+            failure = {false, "There is not enough memory."};
         }
-        if (opened) {
-            SessionReport report;
-            report.session = id_;
-            report.what = SessionReport::What::Opened;
-            report.info = info_;
-            tools_.mailbox->post(std::move(report));
-            doing("was open");
-            serveDriver();
-            doing("was being closed");
-        }
-        closeDriver();
+        if (good) doing("was being closed");
+        stopDriver();
+        if (asio_) asio_->Release();
+        asio_ = nullptr;
         if (tools_.note) tools_.note->clear(id_);
         if (window_) DestroyWindow(window_);
         CoUninitialize();
@@ -247,9 +267,9 @@ void Session::run() {
 
     SessionReport report;
     report.session = id_;
-    report.what = opened ? SessionReport::What::Closed : SessionReport::What::OpenFailed;
-    report.inUse = inUse;
-    report.text = std::move(text);
+    report.what = good ? SessionReport::What::Closed : SessionReport::What::OpenFailed;
+    report.inUse = failure.inUse;
+    report.text = std::move(failure.text);
     ended_.store(true);
     tools_.mailbox->post(std::move(report));
 }
@@ -268,25 +288,51 @@ std::string Session::words() {
     return fromDriver(text, sizeof text);
 }
 
-bool Session::openDriver(bool& inUse, std::string& text) {
+bool Session::loadDriver(Failure& failure) {
     // Any of these calls may take for ever. After each one: is the driver still wanted?
     const HRESULT made = tools_.source->create(driver_, &asio_);
     if (FAILED(made) || !asio_) {
         asio_ = nullptr;
-        text = "The driver could not be loaded: " + windowsError(static_cast<uint32_t>(made));
+        failure.text = "The driver could not be loaded: " + windowsError(static_cast<uint32_t>(made));
         return false;
     }
     if (closeAsked_.load()) return false;
 
     if (!asio_->init(window_)) {
-        text = words();
-        if (text.empty()) text = "The driver did not start and gave no reason.";
+        failure.text = words();
+        if (failure.text.empty()) failure.text = "The driver did not start and gave no reason.";
         return false;
     }
     if (closeAsked_.load()) return false;
 
     // Without this question a driver need not report drop-outs. The answer does not matter.
     asio_->future(kAsioCanReportOverload, nullptr);
+    return true;
+}
+
+// With the outputs when they are wanted, and with the inputs alone when it does not work so.
+bool Session::startEitherWay(bool withOutputs, Failure& failure) {
+    whyNoOutputs_.clear();
+    if (withOutputs) {
+        try {
+            if (startDriver(true, failure)) return true;
+        } catch (const std::bad_alloc&) {
+            failure = {false, "There is not enough memory."};
+        }
+        stopDriver();
+        // Without inputs there is nothing to go back to, and the reason stays what it was.
+        if (closeAsked_.load() || inputs_ == 0) return false;
+        whyNoOutputs_ = std::exchange(failure, {}).text;
+        if (whyNoOutputs_.empty()) whyNoOutputs_ = "no reason given";
+    }
+    return startDriver(false, failure);
+}
+
+// From the channels to the first call of the driver. When it fails, stopDriver() is next.
+bool Session::startDriver(bool withOutputs, Failure& failure) {
+    std::string& text = failure.text;
+    info_ = DriverInfo();
+    info_.driver = driver_;
 
     ASIOInt32 inputs = 0;
     ASIOInt32 outputs = 0;
@@ -295,12 +341,18 @@ bool Session::openDriver(bool& inUse, std::string& text) {
         text = failedStep("The driver does not name its channels", error);
         return false;
     }
-    if (inputs <= 0) {
+    inputs_ = std::max<ASIOInt32>(inputs, 0);
+    outputs = std::clamp<ASIOInt32>(outputs, 0, static_cast<ASIOInt32>(kMostOutputs));
+    if (withOutputs && outputs == 0) {
+        text = "This card has no outputs.";
+        return false;
+    }
+    if (inputs_ == 0 && !withOutputs) {
         text = "This driver has no inputs.";
         return false;
     }
-    if (inputs > static_cast<ASIOInt32>(kMostInputs)) {
-        text = "This driver has " + std::to_string(inputs) + " inputs. " + std::to_string(kMostInputs) +
+    if (inputs_ > static_cast<ASIOInt32>(kMostInputs)) {
+        text = "This driver has " + std::to_string(inputs_) + " inputs. " + std::to_string(kMostInputs) +
                " is the most this program can open.";
         return false;
     }
@@ -315,7 +367,7 @@ bool Session::openDriver(bool& inUse, std::string& text) {
                                : "The driver names no buffer size.";
         return false;
     }
-    const uint64_t soundBytes = static_cast<uint64_t>(preferred) * static_cast<uint64_t>(inputs) * sizeof(float);
+    const uint64_t soundBytes = static_cast<uint64_t>(preferred) * static_cast<uint64_t>(inputs_) * sizeof(float);
     if (soundBytes + kSoundHeadBytes > kMostSound) {
         text = "One buffer of this driver is too large to be handed on.";
         return false;
@@ -339,19 +391,26 @@ bool Session::openDriver(bool& inUse, std::string& text) {
     }
     if (closeAsked_.load()) return false;
 
-    std::vector<ASIOBufferInfo> buffers(static_cast<size_t>(inputs));
-    for (ASIOInt32 i = 0; i < inputs; ++i) {
-        ASIOBufferInfo& buffer = buffers[static_cast<size_t>(i)];
-        buffer.isInput = ASIOTrue;
-        buffer.channelNum = i;
+    // The driver may shorten the way out by one buffer when it is told as soon as the outputs
+    // are filled. It wants to hear the question before it names its latencies.
+    sayReady_ = withOutputs && asio_->outputReady() == ASE_OK;
+
+    std::vector<ASIOBufferInfo> buffers(static_cast<size_t>(inputs_ + (withOutputs ? outputs : 0)));
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const auto number = static_cast<ASIOInt32>(i);
+        ASIOBufferInfo& buffer = buffers[i];
+        buffer.isInput = number < inputs_ ? ASIOTrue : ASIOFalse;
+        buffer.channelNum = number < inputs_ ? number : number - inputs_;
         buffer.buffers[0] = nullptr;
         buffer.buffers[1] = nullptr;
     }
     rate_ = rate;
+    frames_ = static_cast<uint32_t>(preferred);
     places[place_].session.store(this);
-    error = asio_->createBuffers(buffers.data(), inputs, preferred, &callbacks[static_cast<size_t>(place_)]);
+    error = asio_->createBuffers(buffers.data(), static_cast<ASIOInt32>(buffers.size()), preferred,
+                                 &callbacks[static_cast<size_t>(place_)]);
     if (error != ASE_OK) {
-        inUse = error != ASE_NoMemory;
+        failure.inUse = error != ASE_NoMemory;
         text = words();
         if (text.empty()) text = failedStep("The driver gives no buffers", error);
         return false;
@@ -359,41 +418,48 @@ bool Session::openDriver(bool& inUse, std::string& text) {
     buffers_ = true;
     if (closeAsked_.load()) return false;
 
-    info_.driver = driver_;
     info_.rate = rate;
-    info_.frames = static_cast<uint32_t>(preferred);
+    info_.frames = frames_;
 
     // The latencies are valid only now that the buffers are there.
     ASIOInt32 inputLatency = 0;
     ASIOInt32 outputLatency = 0;
-    const bool known = asio_->getLatencies(&inputLatency, &outputLatency) == ASE_OK && inputLatency >= 0;
-    info_.latency = known ? static_cast<uint32_t>(inputLatency) : info_.frames;
+    const bool known = asio_->getLatencies(&inputLatency, &outputLatency) == ASE_OK;
+    info_.latency = known && inputLatency >= 0 ? static_cast<uint32_t>(inputLatency) : frames_;
 
-    parts_.resize(static_cast<size_t>(inputs));
+    parts_.clear();
     size_t blockBytes = 0;
-    for (ASIOInt32 i = 0; i < inputs; ++i) {
-        ASIOChannelInfo info{};
-        info.channel = i;
-        info.isInput = ASIOTrue;
-        info.type = ASIOSTLastEntry;
-        const bool described = asio_->getChannelInfo(&info) == ASE_OK;
-
-        const ASIOBufferInfo& buffer = buffers[static_cast<size_t>(i)];
-        Part& part = parts_[static_cast<size_t>(i)];
-        part.halves[0] = buffer.buffers[0];
-        part.halves[1] = buffer.buffers[1];
+    for (ASIOInt32 i = 0; i < inputs_; ++i) {
+        Channel channel = describe(i, true);
+        Part part;
+        part.halves[0] = buffers[static_cast<size_t>(i)].buffers[0];
+        part.halves[1] = buffers[static_cast<size_t>(i)].buffers[1];
         part.offset = blockBytes;
-        if (described && part.halves[0] && part.halves[1]) {
-            part.bytes = sampleBytes(info.type) * info_.frames;
-        }
+        if (part.halves[0] && part.halves[1]) part.bytes = sampleBytes(channel.type) * frames_;
         blockBytes += part.bytes;
-
-        Channel channel;
-        if (described) channel.name = fromDriver(info.name, sizeof info.name);
-        if (channel.name.empty()) channel.name = "In " + std::to_string(i + 1);
-        channel.type = info.type;
+        parts_.push_back(part);
         channel.supported = part.bytes > 0;
         info_.channels.push_back(std::move(channel));
+    }
+    for (ASIOInt32 i = 0; i < outputs; ++i) info_.outputs.push_back(describe(i, false));
+    outputs_.reset();
+    if (withOutputs) {
+        std::vector<Outputs::Channel> channels;
+        for (size_t i = 0; i < info_.outputs.size(); ++i) {
+            const ASIOBufferInfo& buffer = buffers[static_cast<size_t>(inputs_) + i];
+            const Channel& channel = info_.outputs[i];
+            // What cannot be written could not be made silent either.
+            if (!channel.supported || !buffer.buffers[0] || !buffer.buffers[1]) {
+                text = "Output " + std::to_string(i + 1) + " cannot be written, its samples are " +
+                       sampleTypeName(channel.type) + ".";
+                return false;
+            }
+            channels.push_back({{buffer.buffers[0], buffer.buffers[1]}, channel.type});
+        }
+        outputs_ = std::make_unique<Outputs>(std::move(channels), frames_, rate);
+        outputsOpen_.store(true);
+        info_.playable = true;
+        info_.outputLatency = known && outputLatency >= 0 ? static_cast<uint32_t>(outputLatency) : frames_;
     }
 
     // Half a second of buffers. A very wide card gets fewer, so that the memory stays bounded.
@@ -402,12 +468,17 @@ bool Session::openDriver(bool& inUse, std::string& text) {
     while (slots > 8 && slots * blockBytes > kMostRingBytes) slots /= 2;
     ring_ = std::make_unique<BlockRing>(slots, blockBytes);
 
-    lastCall_.store(now());
+    holes_.start(frames_, rate);
+    next_ = 0;
+    missed_.store(0);
+    warned_.store(false);
+    startedAt_ = now();
+    lastCall_.store(startedAt_);
     running_.store(true);
     error = asio_->start();
     if (error != ASE_OK) {
         running_.store(false);
-        inUse = error != ASE_NoMemory;
+        failure.inUse = error != ASE_NoMemory;
         text = words();
         if (text.empty()) text = failedStep("The driver does not start", error);
         return false;
@@ -416,10 +487,36 @@ bool Session::openDriver(bool& inUse, std::string& text) {
     return true;
 }
 
-void Session::serveDriver() {
+// The name and the samples of one channel.
+Channel Session::describe(ASIOInt32 number, bool input) {
+    ASIOChannelInfo info{};
+    info.channel = number;
+    info.isInput = input ? ASIOTrue : ASIOFalse;
+    info.type = ASIOSTLastEntry;
+    Channel channel;
+    channel.type = ASIOSTLastEntry;
+    if (asio_->getChannelInfo(&info) == ASE_OK) {
+        channel.name = fromDriver(info.name, sizeof info.name);
+        channel.type = info.type;
+    }
+    if (channel.name.empty()) channel.name = (input ? "In " : "Out ") + std::to_string(number + 1);
+    channel.supported = sampleBytes(channel.type) > 0;
+    return channel;
+}
+
+// Until the driver is to be closed. False when it does not run any more.
+bool Session::serveDriver(Failure& failure) {
     while (!closeAsked_.load()) {
         if (panelAsked_.exchange(false)) {
             showPanel();
+            continue;
+        }
+        if (outputsAsked_.exchange(false)) {
+            doing("was being started with its outputs");
+            stopDriver();
+            if (!startEitherWay(true, failure)) return false;
+            postOpened();
+            doing("was open");
             continue;
         }
         if (rateAsked_.exchange(false)) checkRate();
@@ -439,19 +536,26 @@ void Session::serveDriver() {
             Sleep(10);
         }
     }
+    return true;
 }
 
-void Session::closeDriver() {
-    if (asio_) {
-        running_.store(false);
-        if (started_) asio_->stop();
-        if (buffers_) asio_->disposeBuffers();
+void Session::stopDriver() {
+    if (started_ && outputs_) {
+        // Who plays has been told to go down. Without these few buffers it would end in a crack.
+        const auto buffers = static_cast<int64_t>(4.0 * frames_ / rate_ * kSecond) + 5 * kMillisecond;
+        const int64_t until = now() + std::min(buffers, 300 * kMillisecond);
+        while (outputs_->quiet() < 2 && now() < until) Sleep(1);
     }
+    // A driver may call until it has stopped. It gets silence from now on.
+    running_.store(false);
+    if (started_) asio_->stop();
+    started_ = false;
+    // Nobody may be writing into the buffers when they go.
+    outputsOpen_.store(false);
+    waitForCalls(place_);
+    if (buffers_) asio_->disposeBuffers();
+    buffers_ = false;
     leavePlace(place_);
-    if (asio_) {
-        asio_->Release();
-        asio_ = nullptr;
-    }
 }
 
 void Session::showPanel() {
@@ -477,19 +581,34 @@ void Session::checkLatency() {
     report.session = id_;
     report.what = SessionReport::What::Latency;
     report.latency = static_cast<uint32_t>(inputLatency);
+    report.outputLatency = static_cast<uint32_t>(std::max<ASIOInt32>(outputLatency, 0));
     tools_.mailbox->post(std::move(report));
 }
 
 // From here on: threads of the driver. No memory is taken, no lock, nothing is written
-// but the ring and a few flags. Setting an event is the only call into Windows that wakes.
+// but the ring, the output buffers and a few flags. Setting an event is the only call into
+// Windows that wakes.
 
-void Session::onBuffer(ASIOInt32 half, const ASIOTime* time) noexcept {
+void Session::silence(size_t half) noexcept {
+    if (outputsOpen_.load()) outputs_->silence(half);
+}
+
+void Session::onBuffer(ASIOInt32 which, const ASIOTime* time) noexcept {
     const int64_t at = now();
-    if (!running_.load(std::memory_order_acquire)) return;
+    const size_t half = which & 1;
+    if (!running_.load()) {
+        silence(half);
+        return;
+    }
     lastCall_.store(at, std::memory_order_relaxed);
 
-    const uint64_t index = calls_.fetch_add(1);
-    if (busy_.exchange(true, std::memory_order_acquire)) return;  // called twice at once: this one is lost
+    int other = -1;
+    if (!busy_.compare_exchange_strong(other, static_cast<int>(half))) {
+        // Called twice at once: this one is lost. Its half would sound a second time as it is.
+        if (other != static_cast<int>(half)) silence(half);
+        missed_.fetch_add(1);
+        return;
+    }
 
     uint64_t position = 0;
     bool hasPosition = false;
@@ -510,19 +629,31 @@ void Session::onBuffer(ASIOInt32 half, const ASIOTime* time) noexcept {
         }
     }
 
+    // Inputs and outputs have the same numbers, so a hole counts for both.
+    HoleFinder::Block block;
+    block.time = at;
+    block.hasPosition = hasPosition;
+    block.position = position;
+    block.warned = warned_.exchange(false);
+    block.skipped = missed_.exchange(0);
+    const uint64_t first = next_ + block.skipped * frames_ + holes_.next(block);
+    next_ = first + frames_;
+
+    if (outputsOpen_.load()) {
+        outputs_->fill(half, first);
+        if (sayReady_) asio_->outputReady();
+    }
+
     BlockRing::Slot slot;
     if (ring_->toWrite(slot)) {
-        slot.head->index = index;
+        slot.head->first = first;
         slot.head->time = at;
-        slot.head->position = position;
-        slot.head->hasPosition = hasPosition;
-        slot.head->warned = warned_.exchange(false);
         for (const Part& part : parts_) {
-            if (part.bytes > 0) std::memcpy(slot.bytes + part.offset, part.halves[half & 1], part.bytes);
+            if (part.bytes > 0) std::memcpy(slot.bytes + part.offset, part.halves[half], part.bytes);
         }
         ring_->written();
     }
-    busy_.store(false, std::memory_order_release);
+    busy_.store(-1, std::memory_order_release);
     tools_.mailbox->wake();
 }
 

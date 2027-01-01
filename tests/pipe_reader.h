@@ -19,7 +19,7 @@ class PipeReader {
 public:
     static constexpr DWORD kPatience = 5000;  // milliseconds
 
-    enum class Got { Text, Sound, Nothing, Ended };
+    enum class Got { Text, Sound, Position, Nothing, Ended };
 
     PipeReader() = default;
     explicit PipeReader(const std::wstring& pipe) { connect(pipe); }
@@ -50,12 +50,24 @@ public:
         float at(size_t frame, size_t channel) const { return samples[frame * channels + channel]; }
     } sound;
 
-    // The next message is a TEXT with this `is`. Sound before it is passed over.
+    // The last POS1.
+    struct Position {
+        uint32_t stream = 0, buffer = 0;
+        uint64_t next = 0;
+        int64_t time = 0;
+    } position;
+
+    // An OUT1 with these samples, frame by frame.
+    bool play(uint32_t stream, uint32_t set, uint64_t first, uint32_t channels, const std::vector<float>& samples);
+
+    // The next message is a TEXT with this `is`. Sound and positions before it are passed over.
     bool hears(std::string_view is, DWORD patience = kPatience);
     // Sends, and the answer is this one.
     bool asks(std::string_view json, std::string_view is, DWORD patience = kPatience);
     // The next message is sound.
     bool hearsSound(DWORD patience = kPatience);
+    // The next message is a position.
+    bool hearsPosition(DWORD patience = kPatience);
     // Nothing comes for so long.
     bool silent(DWORD time);
     // The connection ends, whatever comes before.

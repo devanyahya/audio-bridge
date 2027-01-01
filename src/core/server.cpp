@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <system_error>
 #include <utility>
 
@@ -24,6 +25,7 @@ constexpr int kCommandsPerTurn = 8;                   // of one reader, then the
 constexpr size_t kTextPause = 64 * 1024;              // so much unread text, and its commands wait
 constexpr size_t kMostTextWaiting = 4 * 1024 * 1024;  // so much, and the reader is given up
 constexpr size_t kMostOwed = 8;                       // answers one reader may wait for at once
+constexpr size_t kMostVoices = 4;                     // of one player, those that are going down included
 constexpr int64_t kPanelPatience = kSecond;  // a settings window that has not come back by then is open
 constexpr int64_t kGoodbye = kSecond / 2;    // for the last words when the program ends
 constexpr int64_t kLastClose = 3 * kSecond;  // for the driver when the program ends
@@ -173,6 +175,7 @@ void Server::shutDown() {
     if (!target_.empty()) closedDriver_ = target_;
     why_ = "quit";
     sayToJoined(sayClosed({}, closedDriver_, why_));
+    for (std::unique_ptr<Reader>& reader : readers_) letGo(*reader);
     if (session_) session_->askClose();
 
     // The last words, for those who read them.
@@ -219,7 +222,7 @@ void Server::takeRequests() {
                     forget(0);
                     letGoIfUnneeded();
                 }
-                askOpen(0, {}, request.driver);
+                askOpen(0, {}, request.driver, false);
                 break;
             case Request::What::Unshow:
                 shown_ = false;
@@ -247,7 +250,7 @@ void Server::takeReports() {
         switch (report.what) {
             case SessionReport::What::Opened:
                 // Otherwise it was told to close in the meantime and does so.
-                if (state_ == State::Opening) opened(std::move(report.info));
+                if (state_ == State::Opening) opened(std::move(report));
                 break;
             case SessionReport::What::OpenFailed:
                 if (state_ == State::Opening) {
@@ -271,7 +274,9 @@ void Server::takeReports() {
             case SessionReport::What::Latency:
                 if (state_ == State::Open) {
                     info_.latency = report.latency;  // `status` and whoever joins hear the new one
-                    log("The latency is " + std::to_string(info_.latency) + " frames now.");
+                    if (info_.playable) info_.outputLatency = report.outputLatency;
+                    log("The latency is " + std::to_string(info_.latency) + " frames now" +
+                        (info_.playable ? ", that of the outputs " + std::to_string(info_.outputLatency) : "") + ".");
                     changed();
                 }
                 break;
@@ -366,13 +371,22 @@ void Server::serveReader(Reader& reader) {
     std::string text;
     for (int count = 0;; ++count) {
         // Who does not read its answers, or asks faster than drivers open, waits. Nothing is
-        // read from it meanwhile, so nothing piles up here.
+        // read from it meanwhile, so nothing piles up here. So does who chooses outputs faster
+        // than the driver can end what played before.
         if (reader.out.textBytes() >= kTextPause || owedTo(reader.id) >= kMostOwed) return;
+        if (reader.voice && session_->outputs()->count(reader.id) >= kMostVoices) return;
         if (count == kCommandsPerTurn) {
             again_ = true;
             return;
         }
-        const MessageCutter::Got got = reader.in.next(text);
+        MessageCutter::Got got = reader.in.next(text);
+        while (got == MessageCutter::Got::Sound) {
+            if (!play(reader, reader.in.piece())) {
+                got = MessageCutter::Got::Broken;
+                break;
+            }
+            got = reader.in.next(text);
+        }
         if (got == MessageCutter::Got::Nothing) break;
         Command command;
         if (got == MessageCutter::Got::Broken || !parseCommand(text, command)) {
@@ -393,8 +407,12 @@ void Server::sendTo(Reader& reader) {
         return;
     }
     if (reader.pipe.writing()) return;
+    // A position is sent only when the last one has been read. Otherwise many old ones would
+    // wait in the pipe for a player that is slow for a moment.
     std::vector<uint8_t> bytes;
-    if (reader.out.take(bytes)) reader.pipe.write(std::move(bytes));
+    if (!reader.out.take(bytes, reader.pipe.isRead())) return;
+    reader.pipe.write(std::move(bytes));
+    if (reader.out.tookPosition()) reader.pipe.watchReading();
 }
 
 void Server::welcome(Reader& reader) {
@@ -405,6 +423,11 @@ void Server::welcome(Reader& reader) {
     reader.channels.clear();
     reader.set = 0;
     reader.end = false;
+    reader.outputs = false;
+    reader.playing.clear();
+    reader.playSet = 0;
+    reader.every = 0;
+    reader.late = 0;
     reader.out.text(sayHello(options_.program, options_.version));
     aloneSince_ = 0;
     log("Reader " + std::to_string(reader.id) + " has come.");
@@ -412,6 +435,9 @@ void Server::welcome(Reader& reader) {
 }
 
 void Server::dropReader(Reader& reader) {
+    stopToPlay(reader);
+    reader.playing.clear();
+    reader.outputs = false;
     std::string line = "Reader " + std::to_string(reader.id) + " has left.";
     if (reader.out.dropped() > 0) {
         line += " It was too slow for " + std::to_string(reader.out.dropped()) + " frames.";
@@ -441,10 +467,13 @@ void Server::handle(Reader& reader, const Command& command) {
             say(reader.id, sayList(command.id, drivers().names));
             break;
         case Command::Do::Open:
-            askOpen(reader.id, command.id, command.driver);
+            askOpen(reader.id, command.id, command.driver, command.outputs);
             break;
         case Command::Do::Listen:
             askListen(reader, command);
+            break;
+        case Command::Do::Play:
+            askPlay(reader, command);
             break;
         case Command::Do::Panel:
             askPanel(reader.id, command.id);
@@ -462,7 +491,7 @@ void Server::handle(Reader& reader, const Command& command) {
     }
 }
 
-void Server::askOpen(uint64_t reader, const std::string& id, const std::string& driver) {
+void Server::askOpen(uint64_t reader, const std::string& id, const std::string& driver, bool outputs) {
     const std::vector<std::string>& known = drivers().names;
     if (std::find(known.begin(), known.end(), driver) == known.end()) {
         fail(reader, id, "unknown-driver", "No driver of this name is installed.");
@@ -473,21 +502,41 @@ void Server::askOpen(uint64_t reader, const std::string& id, const std::string& 
         return;
     }
     target_ = driver;
+    if (Reader* asking = find(reader); asking && asking->joined && outputs) asking->outputs = true;
+    const Waiter waiter{reader, id, now() + milliseconds(options_.answerTime), outputs};
     if (state_ == State::Open) {
-        join(reader, id);
+        if (!outputs || !couldHaveOutputs()) {
+            join(waiter);
+        } else if (session_->inPanel() || !panelWaiters_.empty()) {
+            fail(reader, id, "failed", "The driver's settings window is open. Close it first.");
+        } else {
+            waiters_.push_back(waiter);
+            addOutputs();
+        }
         return;
     }
-    waiters_.push_back({reader, id, now() + milliseconds(options_.answerTime)});
+    waiters_.push_back(waiter);
     // While it is being opened or closed the answer comes with the end of that.
     if (state_ == State::Closed || state_ == State::Waiting) beginOpen();
 }
 
-void Server::join(uint64_t reader, const std::string& id) {
-    if (reader == 0) {
+// The driver is open. Who waited for it has it from now on.
+void Server::join(const Waiter& waiter) {
+    if (waiter.reader == 0) {
         shown_ = true;
-    } else if (Reader* joining = find(reader)) {
+    } else if (Reader* joining = find(waiter.reader)) {
         joining->joined = true;
-        joining->out.text(sayOpened(id, info_, stream_));
+        if (waiter.outputs) joining->outputs = true;
+        if (waiter.outputs && !info_.playable) {
+            // It has the driver open all the same, but not as it asked.
+            joining->out.text(sayOpened({}, info_, stream_));
+            fail(waiter.reader, waiter.id, "no-outputs",
+                 info_.outputs.empty() ? "This card has no outputs."
+                                       : "The driver does not start with its outputs, only with its inputs.");
+        } else {
+            joining->out.text(sayOpened(waiter.id, info_, stream_));
+        }
+        beginToPlay(*joining);
     }
     changed();
 }
@@ -501,6 +550,7 @@ void Server::askReopen(Reader& reader, const std::string& id) {
         fail(reader.id, id, "failed", "The driver's settings window is open. Close it first.");
         return;
     }
+    refused_ = false;
     waiters_.push_back({reader.id, id, now() + milliseconds(options_.answerTime)});
     if (state_ == State::Open) {
         beginClose("reopen");
@@ -548,7 +598,66 @@ void Server::askListen(Reader& reader, const Command& command) {
     say(reader.id, sayListening(command.id, reader.set, reader.channels));
 }
 
+void Server::askPlay(Reader& reader, const Command& command) {
+    if (!reader.joined) {
+        fail(reader.id, command.id, "not-open", "This connection has no driver open.");
+        return;
+    }
+    Voice* voice = nullptr;
+    if (!command.channels.empty()) {
+        // While the driver is being opened again the choice is good when the outputs will be.
+        const bool coming = state_ != State::Open && reader.outputs && !info_.outputs.empty();
+        if (!info_.playable && !coming) {
+            fail(reader.id, command.id, "no-outputs",
+                 info_.outputs.empty() ? "This card has no outputs."
+                 : refused_            ? "The driver does not start with its outputs, only with its inputs."
+                                       : "The outputs are not open. They are after \"open\" with \"outputs\":true.");
+            return;
+        }
+        const size_t outputs = info_.outputs.size();
+        for (const uint32_t channel : command.channels) {
+            if (channel < outputs) continue;
+            fail(reader.id, command.id, "bad-command",
+                 "There is no output " + std::to_string(channel) + ". The card has " + std::to_string(outputs) +
+                     ", and the first one is 0.");
+            return;
+        }
+        if (state_ == State::Open) {
+            try {
+                voice = session_->outputs()->add(reader.id, command.channels);
+            } catch (const std::bad_alloc&) {
+            }
+            if (!voice) {
+                fail(reader.id, command.id, "failed", "There is no room for one more program that plays.");
+                return;
+            }
+        }
+        reader.outputs = true;  // who plays wants them open, also the next time
+    }
+    stopToPlay(reader);
+    reader.playing = command.channels;
+    reader.every = command.every;
+    reader.voice = voice;
+    ++reader.playSet;
+    say(reader.id, sayPlaying(command.id, reader.playSet, reader.playing));
+    if (voice) tellPosition(reader);
+    if (!reader.playing.empty()) {
+        std::string line = "Reader " + std::to_string(reader.id) + " plays on ";
+        if (reader.playing.size() > 16) {
+            line += std::to_string(reader.playing.size()) + " outputs.";
+        } else {
+            line += reader.playing.size() == 1 ? "output " : "outputs ";
+            for (const uint32_t channel : reader.playing) line += std::to_string(channel + 1) + ", ";
+            line.replace(line.size() - 2, 2, ".");
+        }
+        log(line);
+    }
+    changed();
+}
+
 void Server::askClose(Reader& reader, const std::string& id) {
+    stopToPlay(reader);
+    reader.outputs = false;
     reader.joined = false;
     for (const std::vector<Waiter>* list : {&waiters_, &panelWaiters_}) {
         for (const Waiter& waiter : *list) {
@@ -575,6 +684,16 @@ bool Server::anyJoined() const {
 
 bool Server::needed() const { return shown_ || !waiters_.empty() || anyJoined(); }
 
+// Somebody who is there has asked for the outputs.
+bool Server::wantsOutputs() const {
+    return std::any_of(waiters_.begin(), waiters_.end(), [](const Waiter& waiter) { return waiter.outputs; }) ||
+           std::any_of(readers_.begin(), readers_.end(),
+                       [](const std::unique_ptr<Reader>& reader) { return reader->joined && reader->outputs; });
+}
+
+// The driver runs without its outputs, and nothing says yet that it cannot have them.
+bool Server::couldHaveOutputs() const { return !info_.playable && !info_.outputs.empty() && !refused_; }
+
 // Opens target_. No session is there now.
 void Server::beginOpen() {
     std::erase_if(hanging_, [](const std::shared_ptr<Session>& session) { return session->ended(); });
@@ -587,8 +706,11 @@ void Server::beginOpen() {
             return;
         }
     }
-    if (lastFailure_.empty() || !waiters_.empty()) log("Opening " + inQuotes(target_) + ".");
-    session_ = Session::start(++lastSession_, target_,
+    const bool outputs = wantsOutputs() && !refused_;
+    if (lastFailure_.empty() || !waiters_.empty()) {
+        log("Opening " + inQuotes(target_) + (outputs ? " with its outputs." : "."));
+    }
+    session_ = Session::start(++lastSession_, target_, outputs,
                               SessionTools{options_.source, mailbox_, options_.log, options_.note});
     if (!session_) {
         openFailed("failed", "There is no room to open a driver. Too many of them do not answer.");
@@ -599,37 +721,74 @@ void Server::beginOpen() {
     changed();
 }
 
-void Server::opened(DriverInfo info) {
+// The driver runs with its inputs alone, and somebody wants to play.
+void Server::addOutputs() {
+    pumpSound();
+    logHoles();
+    log(inQuotes(session_->driver()) + " is stopped for a moment, to be started with its outputs.");
+    why_ = "reopen";
+    closedDriver_ = session_->driver();
+    sayToJoined(sayClosed({}, closedDriver_, why_));
+    session_->askOutputs();
+    state_ = State::Opening;
+    adding_ = true;
+    until_ = now() + milliseconds(options_.answerTime);
+    for (Waiter& waiter : waiters_) waiter.until = until_;
+    changed();
+}
+
+void Server::opened(SessionReport report) {
     state_ = State::Open;
+    adding_ = false;
     openedAt_ = now();
     ++stream_;
-    info_ = std::move(info);
+    info_ = std::move(report.info);
     first_ = 0;
-    nextIndex_ = 0;
-    holes_.start(info_.frames, info_.rate);
+    time_ = report.started;
     planes_.assign(info_.channels.size() * info_.frames, 0.0f);
     wanted_.assign(info_.channels.size(), 0);
     levels_ = std::make_shared<Levels>(info_.channels.size());
     lastFailure_.clear();
+    if (!report.text.empty() && !info_.outputs.empty()) {
+        refused_ = true;
+        log(inQuotes(info_.driver) + " does not start with its outputs: " + report.text +
+            " It goes on with its inputs alone.");
+    }
     log(inQuotes(info_.driver) + " is open: " + json::number(info_.rate) + " Hz, buffer " +
         std::to_string(info_.frames) + ", latency " + std::to_string(info_.latency) + ", " +
         std::to_string(info_.channels.size()) + " inputs, " + sampleTypes(info_.channels) + ", stream " +
         std::to_string(stream_) + ".");
+    if (info_.playable) {
+        log("  Its outputs are open too: " + std::to_string(info_.outputs.size()) + ", latency " +
+            std::to_string(info_.outputLatency) + ", " + sampleTypes(info_.outputs) + ".");
+    }
     changed();
 
-    const std::vector<Waiter> waiting = std::exchange(waiters_, {});
+    std::vector<Waiter> waiting = std::exchange(waiters_, {});
     const std::string news = sayOpened({}, info_, stream_);
     for (std::unique_ptr<Reader>& reader : readers_) {
         const bool asked = std::any_of(waiting.begin(), waiting.end(),
                                        [&](const Waiter& waiter) { return waiter.reader == reader->id; });
-        if (reader->joined && !asked) reader->out.text(news);
+        if (!reader->joined || asked) continue;
+        reader->out.text(news);
+        beginToPlay(*reader);
     }
-    for (const Waiter& waiter : waiting) join(waiter.reader, waiter.id);
+    for (Waiter& waiter : waiting) {
+        // It asked for the outputs when the driver was on its way without them.
+        if (waiter.outputs && couldHaveOutputs()) {
+            waiters_.push_back(std::move(waiter));
+        } else {
+            join(waiter);
+        }
+    }
+    if (!waiters_.empty()) addOutputs();
 }
 
 void Server::openFailed(const std::string& code, const std::string& text) {
     session_.reset();
     state_ = State::Closed;
+    // It ran until it was asked for its outputs. The next try is the one that is known to work.
+    if (std::exchange(adding_, false)) refused_ = true;
     changed();
     const std::string failure = inQuotes(target_) + " could not be opened, " + code + ": " + text;
     if (failure != lastFailure_ || !waiters_.empty()) log(failure);
@@ -639,6 +798,7 @@ void Server::openFailed(const std::string& code, const std::string& text) {
 
     if (!anyJoined() && !shown_) {
         target_.clear();
+        refused_ = false;
         return;
     }
     // Others had it open before. For them it is gone now, and is tried again.
@@ -661,6 +821,8 @@ void Server::beginClose(const char* why) {
     for (const Waiter& waiter : waiting) {
         fail(waiter.reader, waiter.id, "not-open", "The driver was closed before that.");
     }
+    for (std::unique_ptr<Reader>& reader : readers_) letGo(*reader);
+    refused_ = false;
     session_->askClose();
     state_ = State::Closing;
     until_ = now() + milliseconds(options_.answerTime);
@@ -721,6 +883,7 @@ int64_t Server::goneAt() const {
 
 void Server::letGoIfUnneeded() {
     if (needed()) return;
+    refused_ = false;
     switch (state_) {
         case State::Closed:
         case State::Closing:
@@ -732,6 +895,7 @@ void Server::letGoIfUnneeded() {
         case State::Opening:
             session_->askClose();
             state_ = State::Closing;
+            adding_ = false;
             until_ = now() + milliseconds(options_.answerTime);
             changed();
             break;
@@ -753,6 +917,11 @@ void Server::pumpSound() {
         handOn(slot);
         ring.readDone();
     }
+    if (!info_.playable) return;
+    session_->outputs()->clean();
+    for (std::unique_ptr<Reader>& reader : readers_) {
+        if (reader->voice && first_ > reader->told && first_ - reader->told >= reader->every) tellPosition(*reader);
+    }
 }
 
 void Server::handOn(const BlockRing::Slot& slot) {
@@ -760,15 +929,10 @@ void Server::handOn(const BlockRing::Slot& slot) {
     const uint32_t frames = info_.frames;
     const size_t inputs = info_.channels.size();
 
-    HoleFinder::Block block;
-    block.time = head.time;
-    block.hasPosition = head.hasPosition;
-    block.position = head.position;
-    block.warned = head.warned;
-    block.skipped = head.index - nextIndex_;  // the driver called, but the ring was full
-    nextIndex_ = head.index + 1;
-    const uint64_t missing = block.skipped * frames + holes_.next(block);
-    first_ += missing;
+    // Lost by the card, or the ring was full.
+    const uint64_t missing = head.first - first_;
+    first_ = head.first;
+    time_ = head.time;
     if (missing > 0) {
         ++holeCount_;
         holeFrames_ += missing;
@@ -834,6 +998,61 @@ void Server::measure() {
     }
 }
 
+// A piece of what a player sends. False when it makes no sense.
+bool Server::play(Reader& reader, const MessageCutter::Piece& piece) {
+    const PlayHead& head = piece.head;
+    // For a choice that was changed meanwhile, or for none at all.
+    if (reader.playSet == 0 || head.set != reader.playSet) return true;
+    if (head.channels != reader.playing.size()) return false;
+    if (!reader.voice || head.stream != stream_) return true;
+    if (head.first > std::numeric_limits<uint64_t>::max() - head.frames) return true;  // no frame has such a number
+    reader.late += session_->outputs()->put(*reader.voice, head.first + piece.at, piece.samples, piece.frames);
+    return true;
+}
+
+// As soon as the outputs are open, for a reader that has chosen some.
+void Server::beginToPlay(Reader& reader) {
+    if (!info_.playable || !reader.plays()) return;
+    if (!reader.voice) {
+        try {
+            reader.voice = session_->outputs()->add(reader.id, reader.playing);
+        } catch (const std::bad_alloc&) {
+        }
+        if (!reader.voice) {
+            log("There is no room for the sound of reader " + std::to_string(reader.id) + ". It is not heard.");
+            return;
+        }
+    }
+    tellPosition(reader);
+}
+
+// What it sent ahead is not played any more.
+void Server::letGo(Reader& reader) {
+    if (reader.voice) session_->outputs()->letGo(std::exchange(reader.voice, nullptr));
+    reader.out.position({});
+}
+
+// The player has left, or chooses anew.
+void Server::stopToPlay(Reader& reader) {
+    letGo(reader);
+    if (!reader.plays()) return;
+    std::string line = "Reader " + std::to_string(reader.id) + " plays no more.";
+    if (reader.late > 0) line += " " + std::to_string(reader.late) + " of its frames came too late.";
+    log(line);
+    reader.late = 0;
+    changed();
+}
+
+void Server::tellPosition(Reader& reader) {
+    Position position;
+    position.stream = stream_;
+    position.buffer = info_.frames;
+    position.next = first_;
+    position.time = time_;
+    reader.out.position(positionMessage(position));
+    reader.told = first_;
+}
+
 // --- answers ------------------------------------------------------------------------
 
 Server::Reader* Server::find(uint64_t id) {
@@ -851,7 +1070,8 @@ void Server::say(uint64_t reader, const std::string& json) {
 void Server::fail(uint64_t reader, const std::string& id, const std::string& code, const std::string& text,
                   const std::string& otherDriver) {
     // What a reader does wrong it hears itself. What concerns drivers is for the log too.
-    if (code == "unknown-driver" || code == "other-driver" || code == "no-panel") {
+    if (code == "unknown-driver" || code == "other-driver" || code == "no-panel" ||
+        code == "no-outputs") {
         log((reader != 0 ? "Reader " + std::to_string(reader) : std::string("The window")) + " got the answer " +
             code + ".");
     }
@@ -939,6 +1159,7 @@ void Server::publish() {
     for (const std::unique_ptr<Reader>& reader : readers_) {
         if (reader->id != 0) ++status.readers;
         if (reader->joined) ++status.using_;
+        if (reader->plays()) ++status.playing;
     }
     status.aloneSince = aloneSince_;
     status.errorCode = errorCode_;

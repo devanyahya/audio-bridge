@@ -1,7 +1,8 @@
 // Copyright (C) 2026 the copyright holder named in README.md
 // SPDX-License-Identifier: GPL-3.0-only
 
-// The heart of the program: the readers on one side, the one driver on the other.
+// The heart of the program: the readers on one side, the one driver on the other. Who plays
+// is a reader too.
 //
 // One thread does all of it and never waits for a reader or for a driver. A driver is
 // asked through its Session, a reader through its PipeEnd; both are only looked at here.
@@ -21,7 +22,6 @@
 
 #include "core/crash.h"
 #include "core/drivers.h"
-#include "core/holes.h"
 #include "core/log.h"
 #include "core/message.h"
 #include "core/outbox.h"
@@ -62,6 +62,7 @@ struct Status {
     bool shown = false;      // the program's own window holds the driver
     uint32_t readers = 0;    // connected
     uint32_t using_ = 0;     // of them, those that have the driver open
+    uint32_t playing = 0;    // of them, those that play on its outputs
     int64_t aloneSince = 0;  // when the last reader left, or the start; 0 while one is connected
     std::string errorCode;   // why the window did not get what it asked for last, or empty
     std::string errorText;
@@ -108,13 +109,23 @@ private:
         uint32_t set = 0;
         bool end = false;  // the connection is to be ended
 
+        bool outputs = false;  // wants them open
+        std::vector<uint32_t> playing;  // the choice of the last `play`
+        uint32_t playSet = 0;
+        uint32_t every = 0;      // frames between two positions
+        uint64_t told = 0;       // the last position it was told
+        uint64_t late = 0;       // frames that came too late
+        Voice* voice = nullptr;  // where its sound goes. Null while the outputs are not open
+
         bool listens() const { return joined && !channels.empty(); }
+        bool plays() const { return joined && !playing.empty(); }
     };
     // Somebody who waits for an answer. Reader 0 is the program's window.
     struct Waiter {
         uint64_t reader = 0;
         std::string id;
         int64_t until = 0;
+        bool outputs = false;  // it asked for them too
     };
     struct Request {
         enum class What { Show, Unshow, Panel };
@@ -139,16 +150,20 @@ private:
 
     // Commands.
     void handle(Reader& reader, const Command& command);
-    void askOpen(uint64_t reader, const std::string& id, const std::string& driver);
-    void join(uint64_t reader, const std::string& id);
+    void askOpen(uint64_t reader, const std::string& id, const std::string& driver, bool outputs);
+    void join(const Waiter& waiter);
     void askReopen(Reader& reader, const std::string& id);
     void askPanel(uint64_t reader, const std::string& id);
     void askListen(Reader& reader, const Command& command);
+    void askPlay(Reader& reader, const Command& command);
     void askClose(Reader& reader, const std::string& id);
 
     // The driver.
     void beginOpen();
-    void opened(DriverInfo info);
+    void opened(SessionReport report);
+    void addOutputs();
+    bool couldHaveOutputs() const;
+    bool wantsOutputs() const;
     void openFailed(const std::string& code, const std::string& text);
     void beginClose(const char* why);
     void sessionGone();
@@ -163,6 +178,11 @@ private:
     void pumpSound();
     void handOn(const BlockRing::Slot& slot);
     void measure();
+    bool play(Reader& reader, const MessageCutter::Piece& piece);
+    void beginToPlay(Reader& reader);
+    void letGo(Reader& reader);
+    void stopToPlay(Reader& reader);
+    void tellPosition(Reader& reader);
 
     // Answers.
     Reader* find(uint64_t id);
@@ -212,12 +232,13 @@ private:
     int64_t openedAt_ = 0;
     int64_t until_ = 0;  // Opening, Closing: the driver must have answered. Waiting: the next try
     std::deque<int64_t> selfOpened_;  // when the program opened again by itself
+    bool adding_ = false;    // Opening: the driver ran already and is to get its outputs
+    bool refused_ = false;   // it did not start with them, and is not asked again while it is open
 
     DriverInfo info_;  // of the driver that is open, or was last
     uint32_t stream_ = 0;
-    uint64_t first_ = 0;      // number of the next frame
-    uint64_t nextIndex_ = 0;  // of the next block of the ring
-    HoleFinder holes_;
+    uint64_t first_ = 0;      // number of the next frame, for inputs and outputs
+    int64_t time_ = 0;        // when the driver wanted the buffer before it
     std::vector<float> planes_;  // one buffer of every channel, channel by channel
     std::vector<uint8_t> wanted_;
     std::shared_ptr<Levels> levels_;

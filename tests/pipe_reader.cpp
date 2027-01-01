@@ -55,6 +55,22 @@ bool PipeReader::send(std::string_view json) {
     return sendBytes(message.data(), message.size());
 }
 
+bool PipeReader::play(uint32_t stream, uint32_t set, uint64_t first, uint32_t channels,
+                      const std::vector<float>& samples) {
+    const uint32_t head[] = {static_cast<uint32_t>(24 + samples.size() * 4),
+                             stream,
+                             static_cast<uint32_t>(samples.size() / channels),
+                             channels,
+                             set,
+                             static_cast<uint32_t>(first),
+                             static_cast<uint32_t>(first >> 32)};
+    std::vector<uint8_t> message(4 + sizeof head + samples.size() * 4);
+    std::memcpy(message.data(), "OUT1", 4);
+    std::memcpy(message.data() + 4, head, sizeof head);
+    if (!samples.empty()) std::memcpy(message.data() + 4 + sizeof head, samples.data(), samples.size() * 4);
+    return sendBytes(message.data(), message.size());
+}
+
 bool PipeReader::fill(size_t count, ULONGLONG until) {
     while (bytes_.size() < count && !ended_) {
         uint8_t part[16 * 1024];
@@ -107,6 +123,13 @@ PipeReader::Got PipeReader::next(DWORD patience) {
             got = Got::Sound;
         }
     }
+    if (kind == "POS1" && length == 24) {
+        position.stream = readAs<uint32_t>(body);
+        position.buffer = readAs<uint32_t>(body + 4);
+        position.next = readAs<uint64_t>(body + 8);
+        position.time = readAs<int64_t>(body + 16);
+        got = Got::Position;
+    }
     if (got == Got::Ended) std::printf("    a message that is not in the format: %s, %u bytes\n", kind.c_str(), length);
     bytes_.erase(bytes_.begin(), bytes_.begin() + 8 + static_cast<std::ptrdiff_t>(length));
     return got;
@@ -117,7 +140,7 @@ bool PipeReader::hears(std::string_view is, DWORD patience) {
     for (;;) {
         const ULONGLONG time = GetTickCount64();
         const Got got = next(time < until ? static_cast<DWORD>(until - time) : 0);
-        if (got == Got::Sound) continue;
+        if (got == Got::Sound || got == Got::Position) continue;
         if (got == Got::Text && field("is") == is) return true;
         std::printf("    waited for \"%.*s\", but: %s\n", static_cast<int>(is.size()), is.data(),
                     got == Got::Text      ? raw.c_str()
@@ -137,6 +160,16 @@ bool PipeReader::hearsSound(DWORD patience) {
     std::printf("    waited for sound, but: %s\n", got == Got::Text      ? raw.c_str()
                                                    : got == Got::Nothing ? "nothing came"
                                                                          : "the connection ended");
+    return false;
+}
+
+bool PipeReader::hearsPosition(DWORD patience) {
+    const Got got = next(patience);
+    if (got == Got::Position) return true;
+    std::printf("    waited for a position, but: %s\n", got == Got::Text      ? raw.c_str()
+                                                        : got == Got::Nothing ? "nothing came"
+                                                        : got == Got::Sound   ? "sound"
+                                                                              : "the connection ended");
     return false;
 }
 
