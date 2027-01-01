@@ -656,6 +656,32 @@ TEST(play_outputs_are_asked_for_while_the_driver_is_being_opened) {
     CHECK(player.number("stream") == 2 && player.text.find("playable")->boolean);
 }
 
+TEST(play_who_asks_for_outputs_leaves_at_once) {
+    Bench bench;
+    const auto plan = bench.drivers->add("A");
+    REQUIRE(bench.start());
+    for (int i = 0; i < 60; ++i) {
+        PipeReader reader;
+        if (i % 2 == 1) {  // somebody listens, or nobody is there
+            REQUIRE(reader.connect(bench.pipe()) && reader.hears("hello") && reader.asks(kOpen, "opened"));
+        }
+        {
+            PipeReader player(bench.pipe());
+            REQUIRE(player.hears("hello"));
+            CHECK(player.send(kOpenToPlay));
+            if (i % 3 == 0) CHECK(player.send(kPlayBoth));
+            if (i % 5 == 0) Sleep(1);
+        }
+        if (i % 2 == 1) {
+            CHECK(soon([&] { return bench.status().driver == core::Status::Driver::Open && plan->tick(); }));
+        }
+    }
+    CHECK(soon([&] { return plan->alive == 0; }));
+    PipeReader player;
+    startToPlay(player, bench);
+    CHECK(clean(*plan));
+}
+
 TEST(play_outputs_wait_for_the_settings_window) {
     Bench bench;
     const auto plan = bench.drivers->add("A");

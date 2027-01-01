@@ -96,3 +96,31 @@ TEST(sample_driver_opens_again_and_again) {
     CHECK(reader.asks(R"({"do":"close"})", "left"));
     CHECK(reader.hears("closed") && reader.field("why") == "left");
 }
+
+// It throws away what it gets for its outputs, but it opens them and calls for them.
+TEST(sample_driver_with_outputs) {
+    SampleBench bench;
+    PipeReader reader(bench.options.pipe);
+    PipeReader player(bench.options.pipe);
+    REQUIRE(reader.hears("hello") && player.hears("hello"));
+    REQUIRE(reader.asks(R"({"do":"open","driver":"Sample"})", "opened"));
+    CHECK(reader.count("outputs") == 16 && !reader.text.find("playable")->boolean);
+    REQUIRE(reader.asks(R"({"do":"listen","channels":[0]})", "listening"));
+    REQUIRE(reader.hearsSound());
+    REQUIRE(player.asks(R"({"do":"open","driver":"Sample","outputs":true})", "opened"));
+    CHECK(player.number("stream") == 2 && player.text.find("playable")->boolean);
+    CHECK(player.number("outputLatency") == 512);
+    REQUIRE(player.asks(R"({"do":"play","channels":[15,0]})", "playing"));
+    REQUIRE(player.hearsPosition());
+    uint64_t next = player.position.next;
+    for (int i = 0; i < 50; ++i) {
+        CHECK(player.play(2, 1, next, 2, std::vector<float>(512, 0.1f)));
+        REQUIRE(player.hearsPosition());
+        CHECK(player.position.next >= next + 256 && player.position.stream == 2);
+        next = player.position.next;
+    }
+    REQUIRE(reader.hears("closed"));
+    REQUIRE(reader.hears("opened"));
+    REQUIRE(reader.hearsSound());
+    CHECK(reader.sound.stream == 2 && reader.sound.at(100, 0) == sine(100));
+}
