@@ -73,6 +73,8 @@ add_library(core STATIC
     src/core/message.h
     src/core/outbox.cpp
     src/core/outbox.h
+    src/core/outputs.cpp
+    src/core/outputs.h
     src/core/pipe_end.cpp
     src/core/pipe_end.h
     src/core/priority.cpp

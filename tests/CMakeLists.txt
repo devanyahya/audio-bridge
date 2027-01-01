@@ -41,6 +41,8 @@ add_executable(core_tests
     test_log.cpp
     test_message.cpp
     test_outbox.cpp
+    test_outputs.cpp
+    test_play.cpp
     test_sample_driver.cpp
     test_server.cpp
     test_wav.cpp)
