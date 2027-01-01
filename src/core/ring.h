@@ -15,11 +15,8 @@
 namespace core {
 
 struct BlockHead {
-    uint64_t index = 0;     // counts every call of the driver, also those that found no room
-    int64_t time = 0;       // when the driver called
-    uint64_t position = 0;  // the driver's own sample position
-    bool hasPosition = false;
-    bool warned = false;    // an overload or a loss of sync was reported since the last block
+    uint64_t first = 0;  // number of the first frame; a jump is sound that is missing
+    int64_t time = 0;    // when the driver called
 };
 
 class BlockRing {

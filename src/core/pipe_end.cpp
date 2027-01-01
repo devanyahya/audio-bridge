@@ -3,7 +3,10 @@
 
 #include "core/pipe_end.h"
 
+#include <system_error>
 #include <utility>
+
+#include "core/priority.h"
 
 namespace core {
 
@@ -12,6 +15,59 @@ namespace {
 // stands here is old already.
 constexpr DWORD kPipeBytes = 64 * 1024;
 }  // namespace
+
+ReadWatch::~ReadWatch() {
+    if (thread_.joinable()) {
+        end_.store(true);
+        SetEvent(asked_);
+        thread_.join();
+    }
+    if (asked_) CloseHandle(asked_);
+    if (done_) CloseHandle(done_);
+}
+
+bool ReadWatch::begin(HANDLE pipe) {
+    if (runs_) return true;
+    if (!thread_.joinable()) {
+        if (!asked_) asked_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!done_) done_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!asked_ || !done_) return false;
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (const std::system_error&) {
+            return false;
+        }
+    }
+    ResetEvent(done_);
+    pipe_.store(pipe);
+    runs_ = true;
+    SetEvent(asked_);
+    return true;
+}
+
+void ReadWatch::run() {
+    // A player waits for the position that is held back until then.
+    const SoundPriority priority;
+    for (;;) {
+        WaitForSingleObject(asked_, INFINITE);
+        if (end_.load()) return;
+        FlushFileBuffers(pipe_.load());  // also returns when the connection ends
+        SetEvent(done_);
+    }
+}
+
+bool ReadWatch::runs() {
+    if (runs_ && WaitForSingleObject(done_, 0) == WAIT_OBJECT_0) runs_ = false;
+    return runs_;
+}
+
+void ReadWatch::stop(HANDLE pipe) {
+    // The thread may be just about to begin, so it is told until it has ended.
+    while (runs()) {
+        CancelIoEx(pipe, nullptr);
+        WaitForSingleObject(done_, 5);
+    }
+}
 
 bool PipeEnd::create(const std::wstring& name, bool first, DWORD most, SECURITY_ATTRIBUTES* security) {
     close();
@@ -127,9 +183,15 @@ void PipeEnd::write(std::vector<uint8_t> bytes) {
     }
 }
 
+void PipeEnd::watchReading() {
+    if (state_ == State::Connected && !broken_) watch_.begin(pipe_);
+}
+
 void PipeEnd::addEvents(std::vector<HANDLE>& events) const {
     if (reading_ || here_ || broken_) events.push_back(readEvent_);
     if (writing_) events.push_back(writeEvent_);
+    // Also when all has just been read: nobody has looked at it yet, so nobody may sleep.
+    if (watch_.asked()) events.push_back(watch_.event());
 }
 
 void PipeEnd::cancel() {
@@ -147,6 +209,7 @@ void PipeEnd::drop() {
     if (state_ == State::Closed) return;
     cancel();
     DisconnectNamedPipe(pipe_);
+    watch_.stop(pipe_);
     out_ = {};
     state_ = State::Idle;
     listen();
@@ -155,6 +218,7 @@ void PipeEnd::drop() {
 void PipeEnd::close() {
     if (pipe_ != INVALID_HANDLE_VALUE) {
         cancel();
+        watch_.stop(pipe_);
         CloseHandle(pipe_);
         pipe_ = INVALID_HANDLE_VALUE;
     }

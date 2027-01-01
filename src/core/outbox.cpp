@@ -18,7 +18,7 @@ void Outbox::clear() { *this = Outbox(); }
 void Outbox::text(std::string_view json) {
     std::vector<uint8_t> bytes = textMessage(json);
     textBytes_ += bytes.size();
-    items_.push_back({Kind::Text, std::move(bytes), 0});
+    items_.push_back({Kind::Text, std::move(bytes), 0, ++texts_});
 }
 
 void Outbox::lostByCard(uint64_t frames) {
@@ -31,6 +31,11 @@ void Outbox::sound(std::vector<uint8_t> message, uint32_t frames, uint64_t most)
     ++sounds_;
     waiting_ += frames;
     while (sounds_ > 1 && waiting_ + flying_ > most) dropOldestSound();
+}
+
+void Outbox::position(std::vector<uint8_t> message) {
+    position_ = std::move(message);
+    positionAfter_ = texts_;
 }
 
 void Outbox::dropOldestSound() {
@@ -71,10 +76,18 @@ void Outbox::joinLosses(size_t at) {
                  items_.begin() + static_cast<std::ptrdiff_t>(to));
 }
 
-bool Outbox::take(std::vector<uint8_t>& bytes) {
+bool Outbox::take(std::vector<uint8_t>& bytes, bool withPosition) {
     bytes.clear();
     flying_ = 0;
-    while (!items_.empty() && bytes.size() < kWriteBytes) {
+    tookPosition_ = false;
+    while (bytes.size() < kWriteBytes) {
+        if (withPosition && !position_.empty() && textsTaken_ >= positionAfter_) {
+            bytes.insert(bytes.end(), position_.begin(), position_.end());
+            position_.clear();
+            tookPosition_ = true;
+            continue;
+        }
+        if (items_.empty()) break;
         Item& item = items_.front();
         if (item.kind == Kind::LostByCard || item.kind == Kind::LostByReader) {
             item.bytes = textMessage(sayLost(item.kind == Kind::LostByCard ? "card" : "reader", item.frames));
@@ -88,6 +101,7 @@ bool Outbox::take(std::vector<uint8_t>& bytes) {
             flying_ += item.frames;
         } else {
             textBytes_ -= item.bytes.size();
+            if (item.number > 0) textsTaken_ = item.number;
         }
         if (bytes.empty()) {
             bytes = std::move(item.bytes);

@@ -9,11 +9,43 @@
 #include <windows.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace core {
+
+// Tells when the other side of a pipe has read all that was written to it. Windows knows
+// that only as a call that waits, so a thread waits. It is made when it is first needed.
+class ReadWatch {
+public:
+    ReadWatch() = default;
+    ~ReadWatch();
+    ReadWatch(const ReadWatch&) = delete;
+    ReadWatch& operator=(const ReadWatch&) = delete;
+
+    // False when there is no thread for it.
+    bool begin(HANDLE pipe);
+    // From begin() until all is read, or the connection has ended.
+    bool runs();
+    // The same, but what has happened since runs() was called last does not count yet.
+    bool asked() const { return runs_; }
+    HANDLE event() const { return done_; }
+    // Ends the waiting on this pipe, and returns when it has ended.
+    void stop(HANDLE pipe);
+
+private:
+    void run();
+
+    HANDLE asked_ = nullptr;
+    HANDLE done_ = nullptr;
+    std::thread thread_;
+    std::atomic<HANDLE> pipe_{nullptr};
+    std::atomic<bool> end_{false};
+    bool runs_ = false;
+};
 
 class PipeEnd {
 public:
@@ -45,6 +77,10 @@ public:
     bool writing() const { return writing_; }
     void write(std::vector<uint8_t> bytes);
 
+    // After a write: isRead() is false until the reader has taken all of it.
+    void watchReading();
+    bool isRead() { return !watch_.runs(); }
+
     // The events of all that runs.
     void addEvents(std::vector<HANDLE>& events) const;
 
@@ -63,8 +99,9 @@ private:
     HANDLE writeEvent_ = nullptr;
     OVERLAPPED readWork_{};
     OVERLAPPED writeWork_{};
-    std::array<uint8_t, 16 * 1024> in_{};
+    std::array<uint8_t, 64 * 1024> in_{};
     std::vector<uint8_t> out_;
+    ReadWatch watch_;
     State state_ = State::Closed;
     bool reading_ = false;  // a read runs, or the wait for a reader
     bool writing_ = false;

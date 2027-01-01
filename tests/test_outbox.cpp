@@ -122,7 +122,7 @@ TEST(ring_between_two_threads) {
                 std::this_thread::yield();
                 continue;
             }
-            slot.head->index = i;
+            slot.head->first = i;
             std::memcpy(slot.bytes, &i, 8);
             ring.written();
             ++i;
@@ -138,7 +138,7 @@ TEST(ring_between_two_threads) {
         }
         uint64_t value = 0;
         std::memcpy(&value, slot.bytes, 8);
-        good = good && slot.head->index == next && value == next;
+        good = good && slot.head->first == next && value == next;
         ++next;
         ring.readDone();
     }
