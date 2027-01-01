@@ -95,6 +95,8 @@ struct Plan {
     std::atomic<uint64_t> noise{0};         // output buffers not silent when it started or stopped
     std::atomic<uint64_t> overrun{0};       // and those that were written beyond their end
     std::atomic<uint64_t> readies{0};
+    std::atomic<int64_t> longest{0};        // the program's longest answer to a call, in 100 ns
+    std::atomic<int64_t> all{0};            // and all of them together
 
     // What the card played, one entry for each buffer, while `records` is set. Under `lock`.
     struct Heard {
@@ -128,8 +130,7 @@ public:
     void stop();
 
     std::atomic<uint64_t> calls{0};
-    std::atomic<int64_t> latest{0};   // how late it was itself at most, in 100 ns
-    std::atomic<int64_t> longest{0};  // the longest call, in 100 ns
+    std::atomic<int64_t> latest{0};  // how late it was itself at most, in 100 ns
 
 private:
     std::atomic<bool> end_{false};

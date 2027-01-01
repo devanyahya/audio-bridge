@@ -253,7 +253,9 @@ TEST(long_play_64_channels_while_all_processors_are_busy) {
         clock.stop();
         std::printf("    %u processors busy, %llu buffers of 64 frames, the driver itself at most %.1f ms late\n", busy->count,
                     static_cast<unsigned long long>(clock.calls), static_cast<double>(clock.latest) / 10'000);
-        std::printf("    the longest call, with the fake card's own work: %.0f us\n", static_cast<double>(clock.longest) / 10);
+        std::printf("    the program's answer to a call took %.0f us, at most %.0f us\n",
+                    static_cast<double>(plan->all) / 10 / static_cast<double>(clock.calls),
+                    static_cast<double>(plan->longest) / 10);
     }
     end = true;
     player.join();

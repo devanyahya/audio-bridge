@@ -1129,7 +1129,7 @@ TEST(play_a_player_that_hangs_or_is_slow_holds_up_nobody) {
     for (size_t i = static_cast<size_t>(first) + 96; i + 128 < heard.size(); ++i) wrong += heard[i] != played(0, i);
     std::printf("    %zu frames played, %llu wrong, %llu gaps for who listens, the longest call %.0f us\n", heard.size(),
                 static_cast<unsigned long long>(wrong), static_cast<unsigned long long>(gaps),
-                static_cast<double>(clock.longest) / 10);
+                static_cast<double>(plan->longest) / 10);
     CHECK(heard.size() > 3 * 48'000 && wrong == 0 && gaps == 0);
 }
 

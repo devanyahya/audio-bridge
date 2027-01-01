@@ -230,6 +230,7 @@ public:
         }
         inCall_ = true;
         taken_ = false;
+        const int64_t before = core::now();
         if (timeInfo_) {
             ASIOTime time{};
             time.timeInfo.speed = 1;
@@ -244,6 +245,9 @@ public:
         } else {
             callbacks_->bufferSwitch(static_cast<ASIOInt32>(half_), ASIOFalse);
         }
+        const int64_t passed = core::now() - before;
+        plan_->longest = std::max<int64_t>(plan_->longest, passed);
+        plan_->all += passed;
         if (!taken_) take();
         inCall_ = false;
         half_ ^= 1;
@@ -371,11 +375,7 @@ CardClock::CardClock(std::shared_ptr<Plan> plan, double speed) {
                 continue;
             }
             latest = std::max<int64_t>(latest, -left);
-            const int64_t before = core::now();
-            if (plan->tick()) {
-                ++calls;
-                longest = std::max<int64_t>(longest, core::now() - before);
-            }
+            if (plan->tick()) ++calls;
             ++due;
         }
         CloseHandle(timer);
