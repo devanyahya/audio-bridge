@@ -2,11 +2,11 @@
 
 Opens your sound card through its ASIO® driver.
 
-Version 0.9.0, Beta.
+Version 0.10.0, Beta.
 
 ![ASIO Compatible, a trademark of Steinberg](trademark/asio-compatible.png)
 
-Audio Bridge opens a sound card through its ASIO® driver and hands its inputs to any program on the same computer, over a local pipe with a [simple format](FORMAT.md). It is for programs that cannot open such a driver themselves, and for looking at what a card gives.
+Audio Bridge opens a sound card through its ASIO® driver, hands its inputs to any program on the same computer and plays what they send on its outputs, over a local pipe with a [simple format](FORMAT.md). It is for programs that cannot open such a driver themselves, and for looking at what a card gives.
 
 Free software under the GNU General Public License, version 3. Windows 10 (version 2004) or later, 64-bit.
 
@@ -15,6 +15,7 @@ Free software under the GNU General Public License, version 3. Windows 10 (versi
 - Lists the drivers installed. A driver is loaded only when you pick it.
 - Shows the level of every input channel, the rate, the buffer and the latency.
 - Opens the driver's own settings window.
+- Says when the outputs are open, and how many programs play.
 - Starts with Windows when you want it: a tick in its window.
 
 On the command line:
@@ -22,6 +23,9 @@ On the command line:
     AudioBridge list
     AudioBridge levels "driver name"
     AudioBridge save "driver name" sound.wav --channels 1,2 --seconds 10
+    AudioBridge play "driver name" sound.wav --channels 1,2
+
+`play` plays a WAV file once, on the first outputs when no channels are named. The file must have the rate that the card runs at.
 
 ## Started by another program
 
@@ -44,18 +48,26 @@ The exit code is 0 only when it ended as it should: nobody read any more, it ran
 
 ## For other programs
 
-Any program of the same user can read the sound, several at once. [FORMAT.md](FORMAT.md) says all there is to know. `examples/` has a small reader in C++ and one in Python. That page and the examples are under CC0 1.0, so anybody may use them in any program, open or closed.
+Any program of the same user can read the sound and play, several at once. [FORMAT.md](FORMAT.md) says all there is to know. `examples/` has a small reader and a small player, each in C++ and in Python. That page and the examples are under CC0 1.0, so anybody may use them in any program, open or closed.
+
+## Outputs
+
+- They are opened only when a program asks for them, and are silent until one plays. Audio Bridge never makes a sound of its own.
+- A driver that runs with its inputs alone is stopped for a moment when its outputs are added. Every program that reads is told.
+- When a driver does not start with its outputs, it goes on with its inputs alone.
+- Programs that play on the same output are added up. When one ends, crashes or is stopped, what it had sent ahead is not heard any more.
+- How loud it is, and which socket an output goes to, is set in the card's own mixer. Turn the volume down before the first try.
 
 ## When something goes wrong
 
-Audio Bridge keeps a small log in `%LOCALAPPDATA%\Audio Bridge`: which drivers it found or left out and why, each opening and closing, holes in the sound, and errors in the driver's own words. There is no sound in it and no name of a user. Two buttons in the window open and copy it.
+Audio Bridge keeps a small log in `%LOCALAPPDATA%\Audio Bridge`: which drivers it found or left out and why, each opening and closing, whether the outputs are open, which programs come, play and go (as numbers, not by name), holes in the sound, and errors in the driver's own words. There is no sound in it and no name of a user. Two buttons in the window open and copy it.
 
 A driver runs inside Audio Bridge. When a driver crashes, Audio Bridge does not go on, because nobody knows what else is broken by then. It ends, and at the next start the log names the driver.
 
 ## What it does not do
 
-- No outputs: it reads the card and plays nothing.
-- No volume, no mixing, no change of the rate.
+- No volume and no change of the rate.
+- No way straight from the inputs to the outputs.
 - One driver at a time.
 - No network. Nothing leaves the computer.
 
