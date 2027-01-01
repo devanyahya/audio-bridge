@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 
 namespace core {
@@ -41,6 +42,57 @@ void rightAligned(const uint8_t* from, float* to, size_t frames, bool big) noexc
     } else {
         each<4>(from, to, frames, [](const uint8_t* p) { return fromTop(little4(p) << (32 - Bits)); });
     }
+}
+
+void putLittle2(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+}
+void putBig2(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v >> 8);
+    p[1] = static_cast<uint8_t>(v);
+}
+void putLittle3(uint8_t* p, uint32_t v) noexcept {
+    putLittle2(p, v);
+    p[2] = static_cast<uint8_t>(v >> 16);
+}
+void putBig3(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v >> 16);
+    putBig2(p + 1, v);
+}
+void putLittle4(uint8_t* p, uint32_t v) noexcept {
+    putLittle2(p, v);
+    putLittle2(p + 2, v >> 16);
+}
+void putBig4(uint8_t* p, uint32_t v) noexcept {
+    putBig2(p, v >> 16);
+    putBig2(p + 2, v);
+}
+void putLittle8(uint8_t* p, uint64_t v) noexcept {
+    putLittle4(p, static_cast<uint32_t>(v));
+    putLittle4(p + 4, static_cast<uint32_t>(v >> 32));
+}
+void putBig8(uint8_t* p, uint64_t v) noexcept {
+    putBig4(p, static_cast<uint32_t>(v >> 32));
+    putBig4(p + 4, static_cast<uint32_t>(v));
+}
+
+// -1 to 1 as a whole number of `Bits` bits with its sign repeated above them. There is one
+// step less above zero than below, so 1.0 becomes the largest number there is. Halves are
+// rounded away from zero, whatever way of rounding the driver has set for its thread.
+template <unsigned Bits>
+uint32_t whole(float sample) noexcept {
+    if (!std::isfinite(sample)) return 0;
+    constexpr double kSteps = static_cast<double>(uint64_t{1} << (Bits - 1));
+    const double value = std::clamp(static_cast<double>(sample) * kSteps, -kSteps, kSteps - 1);
+    return static_cast<uint32_t>(static_cast<int32_t>(value + (value < 0 ? -0.5 : 0.5)));
+}
+
+float cut(float sample) noexcept { return std::isfinite(sample) ? std::clamp(sample, -1.0f, 1.0f) : 0.0f; }
+
+template <size_t Step, typename Write>
+void put(const float* from, uint8_t* to, size_t frames, Write write) noexcept {
+    for (size_t i = 0; i < frames; ++i) write(to + i * Step, from[i]);
 }
 
 }  // namespace
@@ -146,6 +198,72 @@ void toFloat(ASIOSampleType type, const void* source, float* to, size_t frames) 
         case ASIOSTInt32MSB24: rightAligned<24>(from, to, frames, true); break;
         default:
             std::fill_n(to, frames, 0.0f);
+            break;
+    }
+}
+
+void fromFloat(ASIOSampleType type, const float* from, void* target, size_t frames) noexcept {
+    auto* to = static_cast<uint8_t*>(target);
+    switch (type) {
+        case ASIOSTInt16LSB:
+            put<2>(from, to, frames, [](uint8_t* p, float s) { putLittle2(p, whole<16>(s)); });
+            break;
+        case ASIOSTInt16MSB:
+            put<2>(from, to, frames, [](uint8_t* p, float s) { putBig2(p, whole<16>(s)); });
+            break;
+        case ASIOSTInt24LSB:
+            put<3>(from, to, frames, [](uint8_t* p, float s) { putLittle3(p, whole<24>(s)); });
+            break;
+        case ASIOSTInt24MSB:
+            put<3>(from, to, frames, [](uint8_t* p, float s) { putBig3(p, whole<24>(s)); });
+            break;
+        case ASIOSTInt32LSB:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, whole<32>(s)); });
+            break;
+        case ASIOSTInt32MSB:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, whole<32>(s)); });
+            break;
+        case ASIOSTFloat32LSB:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, std::bit_cast<uint32_t>(cut(s))); });
+            break;
+        case ASIOSTFloat32MSB:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, std::bit_cast<uint32_t>(cut(s))); });
+            break;
+        case ASIOSTFloat64LSB:
+            put<8>(from, to, frames, [](uint8_t* p, float s) {
+                putLittle8(p, std::bit_cast<uint64_t>(static_cast<double>(cut(s))));
+            });
+            break;
+        case ASIOSTFloat64MSB:
+            put<8>(from, to, frames, [](uint8_t* p, float s) {
+                putBig8(p, std::bit_cast<uint64_t>(static_cast<double>(cut(s))));
+            });
+            break;
+        case ASIOSTInt32LSB16:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, whole<16>(s)); });
+            break;
+        case ASIOSTInt32LSB18:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, whole<18>(s)); });
+            break;
+        case ASIOSTInt32LSB20:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, whole<20>(s)); });
+            break;
+        case ASIOSTInt32LSB24:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putLittle4(p, whole<24>(s)); });
+            break;
+        case ASIOSTInt32MSB16:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, whole<16>(s)); });
+            break;
+        case ASIOSTInt32MSB18:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, whole<18>(s)); });
+            break;
+        case ASIOSTInt32MSB20:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, whole<20>(s)); });
+            break;
+        case ASIOSTInt32MSB24:
+            put<4>(from, to, frames, [](uint8_t* p, float s) { putBig4(p, whole<24>(s)); });
+            break;
+        default:
             break;
     }
 }

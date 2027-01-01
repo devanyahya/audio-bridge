@@ -56,7 +56,103 @@ void wholeNumbers(Both type, unsigned bits, size_t bytes) {
     }
 }
 
+// The bytes that a sample becomes, in the order of the type, one byte off as well.
+Bytes back(ASIOSampleType type, float sample) {
+    Bytes room(1 + core::sampleBytes(type) + 1, 0xEE);
+    core::fromFloat(type, &sample, room.data() + 1, 1);
+    CHECK(room.front() == 0xEE && room.back() == 0xEE);  // nothing beside it
+    return Bytes(room.begin() + 1, room.end() - 1);
+}
+
+// `bits` of sound in `bytes` bytes, the other way round.
+void toWholeNumbers(Both type, unsigned bits, size_t bytes) {
+    const int64_t full = int64_t{1} << (bits - 1);
+    const double step = 1.0 / static_cast<double>(full);
+    const float infinite = std::numeric_limits<float>::infinity();
+    for (const bool big : {false, true}) {
+        const auto becomes = [&](float sample, int64_t value) {
+            Bytes wanted = little(static_cast<uint64_t>(value), bytes);
+            if (big) std::reverse(wanted.begin(), wanted.end());
+            return back(big ? type.msb : type.lsb, sample) == wanted;
+        };
+        CHECK(becomes(0.0f, 0) && becomes(-0.0f, 0));
+        CHECK(becomes(0.5f, full / 2) && becomes(-0.25f, -full / 4));
+        CHECK(becomes(-1.0f, -full));
+        // Cut: there is no whole number for +1.0.
+        CHECK(becomes(1.0f, full - 1) && becomes(1.5f, full - 1) && becomes(1e30f, full - 1));
+        CHECK(becomes(-1.5f, -full) && becomes(-1e30f, -full));
+        CHECK(becomes(infinite, 0) && becomes(-infinite, 0) && becomes(std::nanf(""), 0));
+        // Rounded to the nearest step, not cut off below it.
+        for (const int64_t value : {int64_t{1}, int64_t{2}, int64_t{1000}, int64_t{-1}, int64_t{-1000}}) {
+            const auto around = [&](double part) {
+                return becomes(static_cast<float>((static_cast<double>(value) + part) * step), value);
+            };
+            CHECK(around(0) && around(0.4) && around(-0.4));
+        }
+        CHECK(becomes(static_cast<float>(0.5 * step), 1) && becomes(static_cast<float>(-0.5 * step), -1));
+        CHECK(becomes(static_cast<float>(0.49 * step), 0) && becomes(static_cast<float>(-0.49 * step), 0));
+    }
+}
+
 }  // namespace
+
+TEST(convert_to_whole_numbers) {
+    toWholeNumbers({ASIOSTInt16LSB, ASIOSTInt16MSB}, 16, 2);
+    toWholeNumbers({ASIOSTInt24LSB, ASIOSTInt24MSB}, 24, 3);
+    toWholeNumbers({ASIOSTInt32LSB, ASIOSTInt32MSB}, 32, 4);
+    // In 32 bits with the sign repeated above, as the SDK wants it.
+    toWholeNumbers({ASIOSTInt32LSB16, ASIOSTInt32MSB16}, 16, 4);
+    toWholeNumbers({ASIOSTInt32LSB18, ASIOSTInt32MSB18}, 18, 4);
+    toWholeNumbers({ASIOSTInt32LSB20, ASIOSTInt32MSB20}, 20, 4);
+    toWholeNumbers({ASIOSTInt32LSB24, ASIOSTInt32MSB24}, 24, 4);
+}
+
+TEST(convert_every_16_and_24_bit_number_there_and_back) {
+    for (int32_t value = -32768; value <= 32767; ++value) {
+        const Bytes bytes = little(static_cast<uint64_t>(value), 2);
+        if (back(ASIOSTInt16LSB, one(ASIOSTInt16LSB, bytes, false)) != bytes) {
+            CHECK(!"the same number");
+            break;
+        }
+    }
+    std::vector<float> samples(1 << 24);
+    Bytes bytes(samples.size() * 3);
+    for (size_t i = 0; i < samples.size(); ++i) {
+        for (size_t b = 0; b < 3; ++b) bytes[i * 3 + b] = static_cast<uint8_t>(i >> (8 * b));
+    }
+    core::toFloat(ASIOSTInt24LSB, bytes.data(), samples.data(), samples.size());
+    Bytes again(bytes.size());
+    core::fromFloat(ASIOSTInt24LSB, samples.data(), again.data(), samples.size());
+    CHECK(again == bytes);
+}
+
+TEST(convert_to_floats) {
+    const float infinite = std::numeric_limits<float>::infinity();
+    struct Case {
+        float from;
+        float to;
+    };
+    for (const Case& c : {Case{0, 0}, Case{1, 1}, Case{-1, -1}, Case{0.1f, 0.1f}, Case{-1e-30f, -1e-30f},
+                          Case{1.0001f, 1}, Case{-3, -1}, Case{1e30f, 1}, Case{infinite, 0}, Case{-infinite, 0},
+                          Case{std::nanf(""), 0}}) {
+        CHECK(back(ASIOSTFloat32LSB, c.from) == little(std::bit_cast<uint32_t>(c.to), 4));
+        CHECK(back(ASIOSTFloat64LSB, c.from) == little(std::bit_cast<uint64_t>(static_cast<double>(c.to)), 8));
+        CHECK(one(ASIOSTFloat32MSB, back(ASIOSTFloat32MSB, c.from), false) == c.to);
+        CHECK(one(ASIOSTFloat64MSB, back(ASIOSTFloat64MSB, c.from), false) == c.to);
+    }
+    Bytes wanted = little(std::bit_cast<uint32_t>(0.1f), 4);
+    std::reverse(wanted.begin(), wanted.end());
+    CHECK(back(ASIOSTFloat32MSB, 0.1f) == wanted);
+}
+
+TEST(convert_nothing_is_written_for_a_type_not_supported) {
+    uint8_t bytes[16];
+    std::fill(std::begin(bytes), std::end(bytes), uint8_t{0xEE});
+    const float samples[2] = {0.5f, 0.5f};
+    core::fromFloat(ASIOSTDSDInt8LSB1, samples, bytes, 2);
+    core::fromFloat(ASIOSampleType{-1}, samples, bytes, 2);
+    CHECK(std::all_of(std::begin(bytes), std::end(bytes), [](uint8_t b) { return b == 0xEE; }));
+}
 
 TEST(convert_packed_whole_numbers) {
     wholeNumbers({ASIOSTInt16LSB, ASIOSTInt16MSB}, 16, 2);
