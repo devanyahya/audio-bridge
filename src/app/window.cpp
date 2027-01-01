@@ -372,7 +372,11 @@ void Window::refresh() {
     if (open && status_.shown) {
         if (levels_ != status_.levels) {
             levels_ = status_.levels;
-            bars_.show(status_.info, levels_);
+            if (status_.info.channels.empty()) {
+                bars_.showNothing(L"This card has no inputs, so there is no level to show.");
+            } else {
+                bars_.show(status_.info, levels_);
+            }
             const LRESULT index = SendMessageW(drivers_, LB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
                                                reinterpret_cast<LPARAM>(name.c_str()));
             if (index != LB_ERR) SendMessageW(drivers_, LB_SETCURSEL, static_cast<WPARAM>(index), 0);

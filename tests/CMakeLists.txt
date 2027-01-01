@@ -83,3 +83,19 @@ else()
     add_test(NAME program COMMAND program_tests "$<TARGET_FILE:app>")
 endif()
 set_tests_properties(program PROPERTIES TIMEOUT 1200 SKIP_RETURN_CODE 77)
+
+# What the window says. It is not shown.
+add_executable(window_tests
+    bench.h check.h fake_driver.cpp fake_driver.h pipe_reader.cpp pipe_reader.h window.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/autostart.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/level_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/logo.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/window.cpp
+    ${PROJECT_BINARY_DIR}/generated/program.rc)
+target_link_libraries(window_tests PRIVATE core comctl32 gdi32 shell32)
+target_include_directories(window_tests PRIVATE ${PROJECT_BINARY_DIR}/generated)
+if(MSVC)
+    target_link_options(window_tests PRIVATE /MANIFEST:NO)
+endif()
+add_test(NAME window COMMAND window_tests)
+set_tests_properties(window PROPERTIES TIMEOUT 60)
