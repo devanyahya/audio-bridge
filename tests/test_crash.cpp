@@ -80,8 +80,8 @@ int childMain(const std::vector<std::wstring>& words) {
     options.answerTime = 300;
     core::Server server(options);
     if (server.start() != core::Server::Started::Yes) return 51;
-    const bool came = soon([&] { return server.status().readers > 0; });
-    const bool left = came && soon([&] { return server.status().readers == 0; }, 15'000);
+    // Asked of the log: a reader may come and go faster than anybody looks at the status.
+    const bool left = soon([&] { return log->text().find("Reader 1 has left.") != std::string::npos; }, 20'000);
     server.stop();
     note->clearAll();
     log->flush(1000);
