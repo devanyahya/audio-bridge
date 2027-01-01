@@ -56,9 +56,10 @@ set_target_properties(core_tests sampledriver PROPERTIES
 add_test(NAME core COMMAND core_tests)
 set_tests_properties(core PROPERTIES TIMEOUT 300)
 
-# A minute with every processor busy. Leave it out with ctest -E load.
+# A minute each, two of them with every processor busy. Leave them out with ctest -E load.
 add_test(NAME load COMMAND core_tests long_sound)
-set_tests_properties(load PROPERTIES TIMEOUT 200 RUN_SERIAL TRUE)
+add_test(NAME load_play COMMAND core_tests long_play)
+set_tests_properties(load load_play PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 
 # For trying a reader by hand: sample_server NAME, and then example_reader NAME "ASIO Sample".
 add_executable(sample_server dll_driver.cpp dll_driver.h sample_server.cpp)

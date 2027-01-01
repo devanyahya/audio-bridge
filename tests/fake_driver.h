@@ -13,6 +13,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -103,6 +104,8 @@ struct Plan {
     };
     std::atomic<bool> records{false};
     std::vector<Heard> heard;
+    // Gets each buffer instead, for a test that takes long. Set before the driver starts.
+    std::function<void(const Heard&)> ear;
     // All of one channel since `start`, buffer after buffer.
     std::vector<float> heardFrom(size_t channel, int start = 1);
     // The sample with this number. What was not played is no number.

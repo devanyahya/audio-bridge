@@ -262,8 +262,9 @@ public:
             const std::vector<uint8_t>& memory = outMemory_[c * 2 + half_];
             const auto end = memory.begin() + static_cast<std::ptrdiff_t>(core::sampleBytes(outTypes_[c]) * frames_);
             if (std::any_of(end, memory.end(), [](uint8_t b) { return b != kNoise; })) ++plan_->overrun;
-            if (plan_->records) heard.bytes.emplace_back(memory.begin(), end);
+            if (plan_->records || plan_->ear) heard.bytes.emplace_back(memory.begin(), end);
         }
+        if (plan_->ear) plan_->ear(heard);
         if (plan_->records) plan_->heard.push_back(std::move(heard));
     }
     ASIOCallbacks* callbacks() const { return callbacks_; }
