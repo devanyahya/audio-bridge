@@ -92,7 +92,7 @@ struct Plan {
     std::atomic<int> starts{0};             // so many times started
     std::atomic<int> triesWithOutputs{0};   // and so many times asked for buffers with outputs
     std::atomic<bool> outputsOpen{false};
-    std::atomic<uint64_t> noise{0};         // output buffers that were not silent when it started
+    std::atomic<uint64_t> noise{0};         // output buffers not silent when it started or stopped
     std::atomic<uint64_t> overrun{0};       // and those that were written beyond their end
     std::atomic<uint64_t> readies{0};
 

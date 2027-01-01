@@ -71,20 +71,18 @@ public:
         const std::lock_guard<std::mutex> guard(plan_->lock);
         plan_->position = 0;
         half_ = 0;
-        // The second half sounds first, before anybody is called.
-        for (size_t i = 0; i < outMemory_.size(); ++i) {
-            const size_t bytes = core::sampleBytes(outTypes_[i / 2]) * frames_;
-            if (std::any_of(outMemory_[i].begin(), outMemory_[i].begin() + static_cast<std::ptrdiff_t>(bytes),
-                            [](uint8_t b) { return b != 0; })) {
-                ++plan_->noise;
-            }
-        }
+        lookForNoise();  // the second half sounds first, before anybody is called
         ++plan_->starts;
         plan_->outputsOpen = !outTypes_.empty();
         plan_->running = this;
         return ASE_OK;
     }
     ASIOError stop() override {
+        {
+            // A card that is not stopped well would go on with these.
+            const std::lock_guard<std::mutex> guard(plan_->lock);
+            lookForNoise();
+        }
         plan_->hangIf(Plan::Trouble::StopHangs);
         const std::lock_guard<std::mutex> guard(plan_->lock);
         plan_->running = nullptr;
@@ -271,6 +269,16 @@ public:
 
 private:
     ~FakeDriver() { --plan_->alive; }
+
+    void lookForNoise() {
+        for (size_t i = 0; i < outMemory_.size(); ++i) {
+            const size_t bytes = core::sampleBytes(outTypes_[i / 2]) * frames_;
+            if (std::any_of(outMemory_[i].begin(), outMemory_[i].begin() + static_cast<std::ptrdiff_t>(bytes),
+                            [](uint8_t b) { return b != 0; })) {
+                ++plan_->noise;
+            }
+        }
+    }
 
     static void write(ASIOSampleType type, float sample, uint8_t* to, size_t index) {
         const size_t bytes = core::sampleBytes(type);

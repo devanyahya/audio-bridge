@@ -137,7 +137,7 @@ void Outputs::fill(size_t half, uint64_t first) noexcept {
             std::memset(channel.halves[half], 0, sampleBytes(channel.type) * frames_);
         }
     }
-    quiet_.store(any ? 0 : quiet_.load() + 1);
+    quiet_.store(any ? 0 : std::min(quiet_.load() + 1, 1000u));
 }
 
 // Adds one buffer of a voice. False when it leaves and nothing is left of it.

@@ -74,7 +74,7 @@ public:
 
     // --- Of any thread.
 
-    // So many buffers in a row had nothing in them.
+    // So many buffers in a row had nothing in them, up to 1000.
     uint32_t quiet() const noexcept { return quiet_.load(); }
 
 private:
@@ -93,7 +93,7 @@ private:
     // Those the callback plays. It takes one out when nothing is left of it.
     std::array<std::atomic<Voice*>, kVoices> playing_{};
     std::atomic<uint64_t> next_{0};  // the first number that can still be reached
-    std::atomic<uint32_t> quiet_{0};
+    std::atomic<uint32_t> quiet_{1000};
 
     // Only of the callback.
     std::vector<float> sums_;    // one buffer of every channel, channel by channel

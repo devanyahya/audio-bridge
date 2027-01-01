@@ -546,8 +546,11 @@ void Session::stopDriver() {
         const int64_t until = now() + std::min(buffers, 300 * kMillisecond);
         while (outputs_->quiet() < 2 && now() < until) Sleep(1);
     }
-    // A driver may call until it has stopped. It gets silence from now on.
+    // A driver may call until it has stopped. It gets silence from now on. And should the card
+    // go round and round in its last buffers, because its driver is gone, it finds silence too.
     running_.store(false);
+    silence(0);
+    silence(1);
     if (started_) asio_->stop();
     started_ = false;
     // Nobody may be writing into the buffers when they go.
