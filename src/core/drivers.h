@@ -13,8 +13,10 @@
 
 namespace core {
 
-// More inputs than this are not opened: their names would not fit into one message.
+// More inputs than this are not opened: their names would not fit into one message. Of the
+// outputs only the first ones are opened, when there are more.
 inline constexpr size_t kMostInputs = 512;
+inline constexpr size_t kMostOutputs = 512;
 
 // A driver with a longer name is left out. The names of registry keys end here too.
 inline constexpr size_t kLongestName = 255;
@@ -22,7 +24,7 @@ inline constexpr size_t kLongestName = 255;
 struct Channel {
     std::string name;
     ASIOSampleType type = 0;
-    bool supported = false;  // false: this program cannot read its samples, it is silent
+    bool supported = false;  // false: this program does not know its samples, it is silent
 };
 
 struct DriverInfo {
@@ -31,6 +33,10 @@ struct DriverInfo {
     uint32_t frames = 0;   // of one buffer
     uint32_t latency = 0;  // of the inputs, in frames
     std::vector<Channel> channels;
+
+    std::vector<Channel> outputs;  // of the card, whether they are open or not
+    bool playable = false;         // they are open
+    uint32_t outputLatency = 0;    // only when they are
 };
 
 struct DriverList {

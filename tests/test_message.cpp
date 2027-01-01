@@ -85,6 +85,104 @@ TEST(message_too_long_or_rubbish) {
     CHECK(cutter.next(text) == MessageCutter::Got::Text && text.size() == 64 * 1024);
 }
 
+namespace {
+
+std::string number(uint64_t value, size_t bytes) {
+    std::string text;
+    for (size_t i = 0; i < bytes; ++i) text += static_cast<char>(value >> (8 * i));
+    return text;
+}
+
+// The body of an OUT1, with so many bytes of sound that count up from 1.
+std::string sound(uint32_t stream, uint32_t frames, uint32_t channels, uint32_t set, uint64_t first, size_t bytes) {
+    std::string body = number(stream, 4) + number(frames, 4) + number(channels, 4) + number(set, 4) + number(first, 8);
+    for (size_t i = 0; i < bytes; ++i) body += static_cast<char>(i + 1);
+    return body;
+}
+
+}  // namespace
+
+TEST(message_sound_of_a_player_cut_in_any_way) {
+    const std::string all = packed("TEXT", "a") + packed("OUT1", sound(7, 5, 3, 2, 1ull << 40, 60)) +
+                            packed("TEXT", "b") + packed("OUT1", sound(8, 0, 3, 3, 9, 0)) + packed("ZZZZ", "no") +
+                            packed("OUT1", sound(9, 1, 1, 4, 10, 4)) + packed("TEXT", "c");
+    for (size_t step = 1; step <= all.size(); ++step) {
+        MessageCutter cutter;
+        std::string texts;
+        std::string bytes;
+        uint32_t frames = 0;
+        std::string text;
+        for (size_t at = 0; at < all.size(); at += step) {
+            add(cutter, std::string_view(all).substr(at, step));
+            for (;;) {
+                const MessageCutter::Got got = cutter.next(text);
+                if (got == MessageCutter::Got::Text) {
+                    texts += text;
+                } else if (got == MessageCutter::Got::Sound) {
+                    const MessageCutter::Piece& piece = cutter.piece();
+                    REQUIRE(piece.frames > 0);
+                    const bool firstOne = piece.head.stream == 7;
+                    CHECK(firstOne ? piece.head.frames == 5 && piece.head.channels == 3 && piece.head.set == 2 &&
+                                         piece.head.first == 1ull << 40 && piece.at == frames
+                                   : piece.head.stream == 9 && piece.at == 0 && piece.frames == 1);
+                    if (firstOne) frames += static_cast<uint32_t>(piece.frames);
+                    bytes.append(reinterpret_cast<const char*>(piece.samples),
+                                 piece.frames * piece.head.channels * 4);
+                } else {
+                    REQUIRE(got == MessageCutter::Got::Nothing);
+                    break;
+                }
+            }
+        }
+        CHECK(texts == "abc" && frames == 5);
+        CHECK(bytes == sound(0, 0, 0, 0, 0, 60).substr(24) + "\x01\x02\x03\x04");
+    }
+}
+
+TEST(message_sound_of_a_player_that_makes_no_sense) {
+    const auto broken = [](const std::string& bytes) {
+        MessageCutter cutter;
+        std::string text;
+        add(cutter, bytes);
+        return cutter.next(text) == MessageCutter::Got::Broken;
+    };
+    CHECK(broken(packed("OUT1", "")));
+    CHECK(broken(packed("OUT1", std::string(23, 'x'))));
+    CHECK(broken(packed("OUT1", 16 * 1024 * 1024 + 1, "")));
+    CHECK(broken(packed("OUT1", 0xFFFFFFFF, "")));
+    CHECK(broken(packed("OUT1", sound(1, 2, 2, 1, 0, 12))));           // too short for what it says
+    CHECK(broken(packed("OUT1", sound(1, 2, 2, 1, 0, 20))));           // too long
+    CHECK(broken(packed("OUT1", sound(1, 1, 1, 1, 0, 5))));            // no whole samples
+    CHECK(broken(packed("OUT1", sound(1, 0, 2, 1, 0, 8))));
+    CHECK(broken(packed("OUT1", sound(1, 2, 0, 1, 0, 8))));
+    CHECK(broken(packed("OUT1", sound(1, 1, 513, 1, 0, 513 * 4))));    // no card is so wide
+    CHECK(broken(packed("OUT1", sound(1, 0x80000000, 2, 1, 0, 0))));   // 2^32 samples are not none
+    CHECK(broken(packed("OUT1", sound(1, 0xFFFFFFFF, 0xFFFFFFFF, 1, 0, 4))));
+    CHECK(!broken(packed("OUT1", sound(1, 0xFFFFFFFF, 0, 1, 0, 0))));  // many frames of nothing
+    CHECK(!broken(packed("OUT1", sound(1, 1, 512, 1, 0, 512 * 4))));
+}
+
+TEST(message_play_commands) {
+    const Command open = read(R"({"do":"open","driver":"A","outputs":true})");
+    CHECK(open.what == Command::Do::Open && open.outputs);
+    CHECK(!read(R"({"do":"open","driver":"A","outputs":false})").outputs);
+    CHECK(!read(R"({"do":"open","driver":"A"})").outputs);
+    const Command play = read(R"({"do":"play","channels":[3,0],"every":480,"id":1})");
+    CHECK(play.what == Command::Do::Play && play.every == 480 && play.id == "1");
+    CHECK(play.channels == std::vector<uint32_t>({3, 0}));
+    CHECK(read(R"({"do":"play","channels":[1]})").every == 0);
+    const Command none = read(R"({"do":"play","channels":[]})");
+    CHECK(none.what == Command::Do::Play && none.channels.empty());
+    for (const char* text :
+         {R"({"do":"play"})", R"({"do":"play","channels":1})", R"({"do":"play","channels":[1,1]})",
+          R"({"do":"play","channels":[-1]})", R"({"do":"play","channels":[512]})",
+          R"({"do":"play","channels":[0],"every":-1})", R"({"do":"play","channels":[0],"every":0.5})",
+          R"({"do":"play","channels":[0],"every":"480"})", R"({"do":"play","channels":[0],"every":4294967296})",
+          R"({"do":"open","driver":"A","outputs":1})", R"({"do":"open","driver":"A","outputs":null})"}) {
+        CHECK(read(text).what == Command::Do::Bad && !read(text).problem.empty());
+    }
+}
+
 TEST(message_commands) {
     CHECK(read(R"({"do":"list"})").what == Command::Do::List);
     CHECK(read(R"({"do":"panel","more":[1,{}]})").what == Command::Do::Panel);
@@ -139,10 +237,18 @@ TEST(message_answers) {
     info.frames = 256;
     info.latency = 312;
     info.channels = {{"In 1", 0, true}, {"In 2", 0, true}};
-    CHECK(core::sayHello("P", "1.0") == R"({"is":"hello","format":1,"program":"P","version":"1.0"})");
+    CHECK(core::sayHello("P", "1.0") == R"({"is":"hello","format":1,"program":"P","version":"1.0","plays":true})");
     CHECK(core::sayOpened("5", info, 7) ==
           R"({"is":"opened","id":5,"driver":"A \"card\"","stream":7,"rate":48000,"buffer":256,"latency":312,)"
-          R"("channels":[{"name":"In 1"},{"name":"In 2"}]})");
+          R"("channels":[{"name":"In 1"},{"name":"In 2"}],"outputs":[],"playable":false})");
+    info.outputs = {{"Out 1", 0, true}};
+    info.playable = true;
+    info.outputLatency = 480;
+    CHECK(core::sayOpened({}, info, 8) ==
+          R"({"is":"opened","driver":"A \"card\"","stream":8,"rate":48000,"buffer":256,"latency":312,)"
+          R"("channels":[{"name":"In 1"},{"name":"In 2"}],"outputs":[{"name":"Out 1"}],"playable":true,)"
+          R"("outputLatency":480})");
+    CHECK(core::sayPlaying("2", 1, {3, 0}) == R"({"is":"playing","id":2,"set":1,"channels":[3,0]})");
     CHECK(core::sayList({}, {"a", "b"}) == R"({"is":"list","drivers":["a","b"]})");
     CHECK(core::sayListening("\"x\"", 3, {0, 1}) == R"({"is":"listening","id":"x","set":3,"channels":[0,1]})");
     CHECK(core::sayListening({}, 4, {}) == R"({"is":"listening","set":4,"channels":[]})");
@@ -162,11 +268,55 @@ TEST(message_the_widest_answers_fit) {
     for (size_t i = 0; i < core::kMostInputs; ++i) info.channels.push_back({name, 0, true});
     CHECK(core::sayOpened(std::string(core::kMostIdBytes, '1'), info, 4'000'000'000u).size() <= core::kMostText);
 
+    // With as many outputs these lose their names, not the inputs theirs.
+    for (size_t i = 0; i < core::kMostOutputs; ++i) info.outputs.push_back({name, 0, true});
+    info.rate = 352800.123456789;
+    info.frames = info.latency = info.outputLatency = 4'000'000'000u;
+    info.playable = true;
+    for (const size_t length : {size_t{31}, size_t{32}}) {
+        std::string widest;
+        for (size_t i = 0; i < length; ++i) widest += "\xEF\xBD\xB1";
+        for (core::Channel& channel : info.channels) channel.name = widest;
+        const std::string opened = core::sayOpened(std::string(core::kMostIdBytes, '1'), info, 4'000'000'000u);
+        CHECK(opened.size() <= core::kMostText);
+        core::json::Value all;
+        REQUIRE(core::json::parse(opened, all));
+        CHECK(all.find("channels")->items.back().find("name")->string == widest);
+        CHECK(all.find("outputs")->items.size() == core::kMostOutputs);
+        CHECK(all.find("outputs")->items.back().find("name")->string == "512");
+    }
+    info.channels.resize(64);
+    info.outputs.resize(64);
+    CHECK(core::sayOpened({}, info, 1).find("\"name\":\"1\"") == std::string::npos);
+
     const std::vector<std::string> many(5000, std::string(255, 'n'));
     const std::string list = core::sayList(std::string(core::kMostIdBytes, '1'), many);
     CHECK(list.size() <= core::kMostText);
     core::json::Value value;
     CHECK(core::json::parse(list, value));
+}
+
+TEST(message_position_and_play_layout) {
+    core::Position position;
+    position.stream = 0x01020304;
+    position.buffer = 64;
+    position.next = 0x1122334455667788;
+    position.time = -2;
+    const std::vector<uint8_t> bytes = core::positionMessage(position);
+    const uint8_t wanted[] = {'P', 'O', 'S', '1', 24, 0, 0, 0, 4, 3, 2, 1, 64, 0, 0, 0, 0x88, 0x77, 0x66, 0x55,
+                              0x44, 0x33, 0x22, 0x11, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    CHECK(bytes == std::vector<uint8_t>(std::begin(wanted), std::end(wanted)));
+
+    core::PlayHead head;
+    head.stream = 1;
+    head.frames = 2;
+    head.channels = 3;
+    head.set = 4;
+    head.first = 5;
+    const std::vector<uint8_t> play = core::playMessage(head);
+    const std::string same = packed("OUT1", sound(1, 2, 3, 4, 5, 24));
+    REQUIRE(play.size() == same.size());
+    CHECK(std::memcmp(play.data(), same.data(), 32) == 0 && play.back() == 0);
 }
 
 TEST(message_sound_layout) {
