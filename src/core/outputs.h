@@ -53,7 +53,8 @@ public:
 
     // --- Of the server's thread.
 
-    // Null when there are too many of them. Without enough memory it throws std::bad_alloc.
+    // Null when there are too many of them, or too large ones. Without enough memory it throws
+    // std::bad_alloc.
     Voice* add(uint64_t player, const std::vector<uint32_t>& channels);
     // Puts frames in that lie one after the other as in the format. The return value says how
     // many came too late. What lies more than a second ahead is passed over.
@@ -78,6 +79,7 @@ public:
 
 private:
     static constexpr size_t kVoices = 64;
+    static constexpr size_t kMostBytes = size_t{1024} * 1024 * 1024;  // of all together
 
     bool mix(Voice& voice, uint64_t first) noexcept;
     void bringDown(size_t begin, size_t end) noexcept;

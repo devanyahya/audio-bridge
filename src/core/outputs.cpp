@@ -51,10 +51,15 @@ Outputs::Outputs(std::vector<Channel> channels, uint32_t frames, double rate)
 
 Voice* Outputs::add(uint64_t player, const std::vector<uint32_t>& channels) {
     clean();
+    // Room for the buffer that is being played, and for a second after it.
+    const size_t room = frames_ + static_cast<size_t>(ahead_) + 1;
+    size_t bytes = channels.size() * room * sizeof(float);
+    for (const std::unique_ptr<Voice>& voice : voices_) {
+        if (voice) bytes += voice->channels_.size() * voice->room_ * sizeof(float);
+    }
+    if (bytes > kMostBytes) return nullptr;
     for (size_t i = 0; i < kVoices; ++i) {
         if (voices_[i]) continue;
-        // Room for the buffer that is being played, and for a second after it.
-        const size_t room = frames_ + static_cast<size_t>(ahead_) + 1;
         voices_[i].reset(new Voice(player, channels, room));
         playing_[i].store(voices_[i].get());
         return voices_[i].get();
