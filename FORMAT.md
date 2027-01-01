@@ -84,10 +84,11 @@ A driver gets all its buffers at once, for inputs and outputs, and only while it
 
 - Who wants to play opens the driver with `"outputs":true`. Then all outputs of the card are open until the driver is closed. Any number of readers can play from then on, each on the channels it likes, without a break for anybody.
 - When the driver runs already without outputs, it is stopped for a moment and started with them. The driver stays loaded meanwhile. Every reader gets `closed` with `reopen` and then `opened`, as with `reopen`, and frames are counted anew. Who reads inputs and knows that outputs will be wanted says `"outputs":true` as well, and there is no such break.
-- When the card does not start with its outputs, it is started again with the inputs alone. Every reader gets `opened` with `"playable":false`, and the one who asked gets `no-outputs` after it. That is not tried again until the driver was closed or somebody sent `reopen`: each try is a break for those who listen. `no-outputs` is then the answer, with the `id`; the reader has the driver open all the same. It is the same with a card that has no outputs, only that nothing is stopped for it.
+- When the card does not start with its outputs, it is started again with the inputs alone. Every reader gets `opened` with `"playable":false`, and the one who asked gets `no-outputs` after it. That is not tried again until the driver was closed or somebody sent `reopen`: each try is a break for those who listen.
+- `no-outputs` is then the answer to `open` and has its `id`, but the reader has the driver open all the same. With a card that has no outputs it is the same, only that nothing is stopped for it.
 - When the last one who plays has left, the outputs stay open and silent as long as the driver runs.
 - When the driver is opened again, whatever the reason, its outputs are opened too if a reader that is still there has asked for them or plays.
-- A card that has only outputs cannot be opened without `"outputs":true`. While the driver's settings window is open, outputs cannot be added: the answer is `failed`.
+- A card that has only outputs cannot be opened without `"outputs":true`: the answer is `failed`. While the driver's settings window is open, outputs cannot be added: this is `failed` too.
 - Of more than 512 outputs only the first 512 are there. When the names of very many channels are too long for one message, the outputs have their number as a name.
 
 Frames are counted for outputs as for inputs: the buffer a driver wants filled has the same number as the one it hands over in the same moment. The card says how far it is, and the player sends what is next:
@@ -104,6 +105,8 @@ To who plays, as long as the outputs are open: once after `playing` or `opened`,
 | 8 | `time`, signed: when the driver wanted the buffer before that one, in units of 100 ns of Windows' performance counter |
 
 A player that does not read fast enough gets the newest only: no `POS1` is sent before the last one was read.
+
+When the card has lost sound, `next` jumps ahead as `first` in `SND1` does. What was sent for the numbers left out is not played.
 
 ### OUT1
 
@@ -123,7 +126,7 @@ From who plays.
 - To be in time, a player keeps the card supplied for at least one `buffer`, the time until the next `POS1` and the time it takes to answer: it sends up to `next` + `buffer` + `every` + some milliseconds after each `POS1`. In the example below the 15 ms are for both of the last two.
 - The rate is that of the card. It is never exactly the one it says, and the player is the one to keep step: a player with a clock of its own changes its speed a little, so that as much as it likes lies between the two.
 - Several players on one channel are added up. What is over full scale is cut, and what is no number is silence.
-- Where a player's sound begins and where it ends within a buffer, Audio Bridge takes up to 2 ms to come up or go down, so that nothing cracks. Nothing else is changed. When the sound ends just where a buffer ends, nobody knows yet that nothing will follow, and it ends without going down: a player that stops goes down by itself, or sends a few milliseconds of silence behind.
+- Where a player's sound begins and where it ends within a buffer, Audio Bridge takes up to 2 ms to come up or go down, so that nothing cracks. Nothing else is changed. When it ends just where a buffer ends, Audio Bridge cannot know in time that nothing follows, and it ends as it was sent.
 - When a player leaves, chooses other channels or is gone, what it sent ahead is not played any more: within one buffer there is silence, after those 2 ms.
 
 ## One driver at a time
